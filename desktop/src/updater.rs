@@ -41,7 +41,7 @@ struct ApiAsset {
     digest: Option<String>,
 }
 
-fn version(value: &str) -> Option<[u32; 3]> {
+pub(crate) fn version(value: &str) -> Option<[u32; 3]> {
     let parts: Vec<_> = value.split('.').collect();
     if parts.len() != 3
         || parts
@@ -582,7 +582,7 @@ fn apply(target: &Path, package: &Path, digest: &str, pid: u32, mode: &str) -> R
             let _ = fs::remove_file(&staged);
             return Err(format!("Replacement failed: {e}. Restore: {rollback:?}"));
         }
-        if let Err(e) = command(target).spawn() {
+        if let Err(e) = command(target).env("PIONEER_RETRO_UPDATED_FROM", VERSION).spawn() {
             let _ = fs::remove_file(target);
             let restored = fs::rename(&backup, target);
             return Err(format!(
@@ -594,7 +594,7 @@ fn apply(target: &Path, package: &Path, digest: &str, pid: u32, mode: &str) -> R
     } else {
         return Err("Invalid installation type".into());
     }
-    command(target).spawn().map_err(|e| e.to_string())?;
+    command(target).env("PIONEER_RETRO_UPDATED_FROM", VERSION).spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
 

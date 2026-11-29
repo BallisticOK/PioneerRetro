@@ -11,6 +11,18 @@ const page=await browser.newPage({viewport:{width:1200,height:850}});
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
 await page.addInitScript(()=>{const original=AudioContext.prototype.createGain;AudioContext.prototype.createGain=function(){const n=original.call(this);window.qaGain=n;return n};const filter=AudioContext.prototype.createBiquadFilter;window.qaFilters=[];AudioContext.prototype.createBiquadFilter=function(){const n=filter.call(this);window.qaFilters.push(n);return n};const analyser=AudioContext.prototype.createAnalyser;AudioContext.prototype.createAnalyser=function(){const n=analyser.call(this);window.qaAnalyser=n;return n}});
 await page.goto('http://127.0.0.1:'+server.address().port);
+await page.getByRole('button',{name:'System',exact:true}).click();
+await page.getByRole('textbox',{name:'Welcome text'}).fill('WELCOME QA');
+await page.locator('#panel select').filter({has:page.locator('option[value="Wireframe"]')}).selectOption('Wireframe');
+await page.getByRole('button',{name:'Start showroom demo'}).click();
+await page.waitForFunction(()=>document.querySelector('#stereo').classList.contains('showroom'));
+await page.waitForFunction(()=>document.querySelector('#subtitle').textContent==='SHOWROOM / DEMO');
+await page.keyboard.press('Escape');
+await page.waitForFunction(()=>!document.querySelector('#stereo').classList.contains('showroom'));
+await page.locator('[data-action="power"]').click();
+await page.locator('[data-action="power"]').click();
+await page.waitForFunction(()=>document.querySelector('#title').textContent==='WELCOME QA');
+
 await page.getByRole('button',{name:'All Songs',exact:true}).click();
 await page.locator('#files').setInputFiles(['tone.wav','tone.mp3','tone.flac','tone.ogg','tone.aac','tone.m4a','artwork.mp3'].map(x=>resolve(fixtures,x)));
 await page.waitForFunction(()=>document.querySelectorAll('.track').length===7);

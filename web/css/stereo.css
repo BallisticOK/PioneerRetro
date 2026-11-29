@@ -5,3 +5,7 @@
 .eq label{min-width:58px;display:flex;flex-direction:column;align-items:center;gap:7px;font:12px Consolas,monospace;color:#d9e0e8}
 .eq output{color:var(--lcd);font-size:12px;white-space:nowrap}
 .eq input{width:28px;height:140px;writing-mode:vertical-lr;direction:rtl;accent-color:var(--lcd);margin:0;cursor:ns-resize}
+
+.stereo.showroom .trim{background:linear-gradient(90deg,#17191e 0%,#30d9ff 35%,#fd3d85 50%,#8a49ff 65%,#17191e 100%);background-size:240% 100%;animation:showroom-sweep 2.4s linear infinite;filter:brightness(var(--brightness))}
+@keyframes showroom-sweep{from{background-position:100% 0}to{background-position:-100% 0}}
+@media(prefers-reduced-motion:reduce){.stereo.showroom .trim{animation:none}}

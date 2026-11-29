@@ -204,6 +204,9 @@ struct Settings {
     mechanical_sounds: bool,
     radio_auto_location: bool,
     auto_update: bool,
+    welcome_text: String,
+    auto_demo: bool,
+    demo_delay: u64,
     radio_presets: Vec<RadioPreset>,
 }
 impl Default for Settings {
@@ -235,6 +238,9 @@ impl Default for Settings {
             mechanical_sounds: true,
             radio_auto_location: true,
             auto_update: true,
+            welcome_text: "RETRO  /  R-06".into(),
+            auto_demo: false,
+            demo_delay: 60,
             radio_presets: Vec::new(),
         }
     }
@@ -294,6 +300,9 @@ pub struct App {
     ended_generation: Option<u64>,
     power: bool,
     power_transition: Option<Instant>,
+    last_activity: Instant,
+    demo_started: Option<Instant>,
+    update_intro: Option<(String, Instant)>,
     display_mode: usize,
     search: String,
     sort: usize,
@@ -327,6 +336,21 @@ pub struct App {
     disc_change: Option<DiscChange>,
     disc_sound_phase: Option<&'static str>,
 }
+fn previous_release(current: &str, saved: &str, helper: Option<&str>, existing: bool) -> Option<String> {
+    let current = crate::updater::version(current)?;
+    let older = |value: &str| crate::updater::version(value).is_some_and(|v| v < current);
+    if let Some(source) = helper.filter(|source| older(source)) {
+        return Some(source.to_owned());
+    }
+    if older(saved) {
+        return Some(saved.to_owned());
+    }
+    if saved.is_empty() && existing {
+        return Some("unknown".into());
+    }
+    None
+}
+
 impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -337,7 +361,12 @@ impl App {
             .map(PathBuf::from)
             .unwrap_or_else(|| dirs.data_local_dir().to_path_buf());
         std::fs::create_dir_all(&data_dir)?;
+        let existing = data_dir.join("library.sqlite").is_file();
         let db = Database::open(&data_dir.join("library.sqlite"))?;
+        let last_version: String = db.load("running_version");
+        let current_version = env!("CARGO_PKG_VERSION");
+        let from_helper = std::env::var("PIONEER_RETRO_UPDATED_FROM").ok();
+        let previous = previous_release(current_version, &last_version, from_helper.as_deref(), existing);
         let settings: Settings = db.load("settings");
         let engine = Engine::new(settings.dsp.clone());
         engine.volume(if settings.mute { 0. } else { settings.volume });
@@ -367,6 +396,9 @@ impl App {
             ended_generation: None,
             power: true,
             power_transition: Some(Instant::now()),
+            last_activity: Instant::now(),
+            demo_started: None,
+            update_intro: previous.map(|version| (version, Instant::now())),
             display_mode: 0,
             search: String::new(),
             sort: 0,
@@ -400,6 +432,11 @@ impl App {
             disc_change: None,
             disc_sound_phase: None,
         };
+        app.db.save("running_version", &current_version)?;
+        if app.update_intro.is_some() {
+            app.engine.probe_audio();
+            if app.settings.mechanical_sounds { app.engine.mechanism("STARTUP"); }
+        }
         app.start_folder_refresh();
         if app.settings.radio_auto_location {
             app.tuner.detect();
@@ -1175,7 +1212,7 @@ impl App {
         let led = |rgb, offset| {
             stereo::light(
                 rgb,
-                self.settings.led_mode,
+                if self.demo_started.is_some() || self.update_intro.is_some() { 2 } else { self.settings.led_mode },
                 time,
                 self.settings.led_speed,
                 (visual.rms * 4.).min(1.),
@@ -1323,7 +1360,11 @@ impl App {
                     self.power || power_progress.is_some(),
                 );
                 if let Some(progress) = self.power_progress() {
-                    stereo::power_display(ui.painter(), r, lcd, self.power, progress);
+                    stereo::power_display(ui.painter(), r, lcd, self.power, progress, &self.settings.welcome_text);
+                } else if let Some((previous, started)) = &self.update_intro {
+                    stereo::update_display(ui.painter(), r, lcd, previous, (started.elapsed().as_secs_f32() - BOOT_SECONDS).max(0.), snap.audio_ready, self.tracks.len());
+                } else if let Some(started) = self.demo_started {
+                    stereo::showroom_display(ui.painter(), r, lcd, started.elapsed().as_secs_f32());
                 } else if self.power {
                     let p = ui.painter().with_clip_rect(r.shrink(8.));
                     let inner = r.shrink(12.);
@@ -1718,6 +1759,8 @@ impl App {
             let (strip, response) = ui.allocate_exact_size(Vec2::new(w, 9.), egui::Sense::click());
             if let Some(progress) = power_progress {
                 stereo::power_led_strip(ui.painter(), strip, leds, self.power, progress);
+            } else if let Some(start) = self.demo_started.or_else(|| self.update_intro.as_ref().map(|(_, start)| *start)) {
+                stereo::showroom_led_strip(ui.painter(), strip, start.elapsed().as_secs_f32(), intensity);
             } else {
                 stereo::led_strip(ui.painter(), strip, leds);
             }
@@ -2298,7 +2341,27 @@ impl App {
                 {
                     self.change()
                 }
+                ui.separator();
+                ui.label("Showroom and startup");
                 ui.horizontal(|ui| {
+                    ui.label("Welcome text");
+                    if ui.add(egui::TextEdit::singleline(&mut self.settings.welcome_text).char_limit(24)).changed() {
+                        self.dirty = true;
+                    }
+                });
+                if ui.checkbox(&mut self.settings.auto_demo, "Automatic showroom when idle").changed() {
+                    self.dirty = true;
+                }
+                if ui.add(egui::Slider::new(&mut self.settings.demo_delay, 15..=300).suffix(" s").text("Idle delay")).changed() {
+                    self.dirty = true;
+                }
+                let idle = !self.engine.snapshot().playing && !self.tuner.playing()
+                    && self.bluetooth.relay.is_none() && self.disc_change.is_none();
+                if ui.add_enabled(self.power && idle, egui::Button::new("Start showroom demo")).clicked() {
+                    self.demo_started = Some(Instant::now());
+                    self.show("Now Playing");
+                }
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Visualisation");
                     for (i, v) in stereo::VISUALS.iter().enumerate() {
                         if ui
@@ -2697,6 +2760,29 @@ impl eframe::App for App {
         }
         self.bluetooth.tick();
         let snap = self.engine.snapshot();
+        let activity = ctx.input(|i| i.events.iter().any(|e| matches!(e,
+            egui::Event::PointerMoved(_) | egui::Event::PointerButton { pressed: true, .. }
+            | egui::Event::Key { pressed: true, .. } | egui::Event::MouseWheel { .. })));
+        let busy = snap.playing || self.tuner.playing() || self.bluetooth.relay.is_some()
+            || self.disc_change.is_some() || !self.power;
+        if activity || busy {
+            self.last_activity = Instant::now();
+            self.demo_started = None;
+        }
+        if self.update_intro.as_ref().is_some_and(|(_, start)| {
+            start.elapsed().as_secs_f32() >= BOOT_SECONDS + 7. || busy
+                || (activity && start.elapsed().as_secs_f32() >= BOOT_SECONDS + 1.)
+        }) {
+            self.update_intro = None;
+            self.last_activity = Instant::now();
+        }
+        if self.settings.auto_demo && !busy && self.view == "Now Playing"
+            && self.update_intro.is_none() && self.power_transition.is_none()
+            && self.demo_started.is_none()
+            && self.last_activity.elapsed().as_secs() >= self.settings.demo_delay.clamp(15, 300)
+        {
+            self.demo_started = Some(Instant::now());
+        }
         if self.disc_change.is_none()
             && !self.radio_mode
             && !self.bluetooth_mode
@@ -2852,13 +2938,13 @@ impl eframe::App for App {
             }));
         }
         ctx.request_repaint_after(Duration::from_millis(
-            if self.disc_change.is_some() || self.power_transition.is_some() {
+            if self.disc_change.is_some() || self.power_transition.is_some() || self.demo_started.is_some() || self.update_intro.is_some() {
                 16
             } else if snap.playing
                 || self.bluetooth.relay.is_some()
                 || self.tuner.playing()
                 || (self.power
-                    && (matches!(self.settings.visual, 3 | 4)
+                    && (matches!(self.settings.visual, 3 | 4 | 6)
                         || (self.settings.led_enabled && self.settings.led_mode != 0)))
             {
                 40
@@ -2906,6 +2992,20 @@ mod disc_tests {
 #[cfg(test)]
 mod radio_preset_tests {
     use super::*;
+    #[test]
+    fn showroom_settings_and_release_migration() {
+        let settings: Settings = serde_json::from_str(r#"{"volume":0.35}"#).unwrap();
+        assert_eq!(settings.volume, 0.35);
+        assert_eq!(settings.welcome_text, "RETRO  /  R-06");
+        assert!(!settings.auto_demo);
+        assert_eq!(settings.demo_delay, 60);
+        assert_eq!(previous_release("0.2.14", "", None, false), None);
+        assert_eq!(previous_release("0.2.14", "", None, true).as_deref(), Some("unknown"));
+        assert_eq!(previous_release("0.2.14", "0.2.13", None, true).as_deref(), Some("0.2.13"));
+        assert_eq!(previous_release("0.2.14", "", Some("0.2.13"), false).as_deref(), Some("0.2.13"));
+        assert_eq!(previous_release("0.2.14", "0.2.14", None, true), None);
+        assert_eq!(previous_release("0.2.14", "0.2.15", None, true), None);
+    }
     #[test]
     fn radio_settings_migrate_and_preserve_bindings() {
         let mut settings: Settings = serde_json::from_str("{}").unwrap();

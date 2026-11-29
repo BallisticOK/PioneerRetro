@@ -73,3 +73,10 @@ Push a new desktop version to main after incrementing the version in desktop/Car
 
 Run powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 to build locally. The original older binary distributions can be imported using scripts/publish-archive.ps1 after authenticating GitHub CLI as BallisticOK. Old releases are marked archival, and 0.2.8 only has a portable executable in the local archive. Historical source snapshots were unavailable.
 For the initial GitHub publication, run scripts/publish-github.ps1 after GitHub CLI login. It validates the account, creates the public repository if needed, pushes main and archives existing builds. Hardware audio playback tests are run locally and skipped on headless CI runners.
+
+## Version 0.2.14 - Retro Showroom Update
+
+- Open System to configure the power-on welcome message, start a silent animated showroom preview, or enable automatic showroom after 15–300 seconds of inactivity. Playback or receiver input dismisses the preview.
+- Select Wireframe under Visualisation for an animated frequency-reactive perspective mesh. Showroom cycles the LCD effects using synthetic preview data and synchronised RGB sweeps, without playing a track.
+- The Windows receiver displays an upgrade introduction with the running version, actual audio-output initialization result, and loaded library count. When upgrading a legacy profile that did not store its last version, the previous version is shown as unknown. Subsequent updater restarts pass the exact source version. Startup sound respects the mechanical sound setting and volume.
+- The web edition includes welcome text, idle showroom, and wireframe visualization for local audio. Native update installation and output-device diagnostics are Windows-only.

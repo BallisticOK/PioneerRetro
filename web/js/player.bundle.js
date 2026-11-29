@@ -14634,7 +14634,8 @@ var panel = $("panel");
 var nav = $("nav");
 var frequencies = [31, 62, 125, 250, 500, 1e3, 2e3, 4e3, 8e3, 16e3];
 var presets = { Flat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "Super Bass": [8, 7, 5, 2, 0, 0, 0, 1, 2, 3], Powerful: [5, 4, 2, 0, -1, 0, 2, 3, 4, 5], Natural: [2, 1, 0, 0, 0, 0, 0, 1, 2, 2], Vocal: [-3, -2, -1, 1, 3, 5, 4, 2, 0, -1] };
-var defaults = { volume: 70, muted: false, shuffle: false, repeat: 0, eq: "Flat", bands: [...presets.Flat], bass: 0, treble: 0, balance: 0, fader: 0, loudness: false, sub: 0, hp: 20, lp: 2e4, lcd: "#32cfff", button: "#f02636", brightness: 100, night: false, offBehavior: "pause", visual: "Spectrum", source: "USB" };
+var visuals = ["Spectrum", "Waveform", "VU", "Wireframe"];
+var defaults = { volume: 70, muted: false, shuffle: false, repeat: 0, eq: "Flat", bands: [...presets.Flat], bass: 0, treble: 0, balance: 0, fader: 0, loudness: false, sub: 0, hp: 20, lp: 2e4, lcd: "#32cfff", button: "#f02636", brightness: 100, night: false, offBehavior: "pause", visual: "Spectrum", source: "USB", welcomeText: "RETRO \u2022 R-06", autoDemo: false, demoDelay: 60 };
 var settings = { ...defaults };
 var tracks = [];
 var playlists = [];
@@ -14898,6 +14899,47 @@ async function toggle() {
   } else audio.pause();
   updateLCD();
 }
+var demoStarted = 0;
+var lastActivity = Date.now();
+function isIdle() {
+  return power && audio.paused && tuner.audio.paused;
+}
+function stopDemo() {
+  demoStarted = 0;
+  lastActivity = Date.now();
+  $("stereo").classList.remove("showroom");
+}
+function startDemo() {
+  if (!isIdle()) return;
+  show("Now Playing");
+  demoStarted = Date.now();
+  $("stereo").classList.add("showroom");
+  updateLCD();
+}
+for (const event of ["pointerdown", "pointermove", "keydown", "wheel"]) document.addEventListener(event, stopDemo, { passive: true });
+function demoTick() {
+  if (!isIdle()) {
+    stopDemo();
+    return;
+  }
+  if (!demoStarted && settings.autoDemo && view === "Now Playing" && Date.now() - lastActivity >= Math.max(15, Math.min(300, Number(settings.demoDelay) || 60)) * 1e3) startDemo();
+}
+function wireframe(ctx, c, time2, bands) {
+  const project = (col, row2) => {
+    const depth = 0.2 + row2 / 10 * 0.8, x = col / 12 * 2 - 1;
+    const hill = Math.sin(x * 8 + row2 * 0.8 - time2 * 2) * 0.035 + (bands[Math.floor(col * 19 / 12)] || 0) * 0.27 * (0.5 + 0.5 * Math.cos(row2 * 0.9 - time2 * 3));
+    return [c.width / 2 + x * depth * c.width * 0.48, c.height * (0.14 + depth * depth * 0.84 - hill * depth)];
+  };
+  const line = (points, opacity) => {
+    ctx.globalAlpha = opacity;
+    ctx.beginPath();
+    points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.stroke();
+  };
+  for (let row2 = 0; row2 <= 10; row2++) line(Array.from({ length: 13 }, (_, col) => project(col, row2)), 0.25 + row2 * 0.065);
+  for (let col = 0; col <= 12; col++) line(Array.from({ length: 11 }, (_, row2) => project(col, row2)), 0.48);
+  ctx.globalAlpha = 1;
+}
 function action(a) {
   if (a !== "power" && !power && ["play", "next", "prev"].includes(a)) {
     power = true;
@@ -14954,7 +14996,7 @@ function action(a) {
       show(settings.source === "TUNER" ? "Tuner" : settings.source === "USB" ? "Now Playing" : "All Songs");
       break;
     case "band":
-      settings.visual = ["Spectrum", "Waveform", "VU"][(["Spectrum", "Waveform", "VU"].indexOf(settings.visual) + 1) % 3];
+      settings.visual = visuals[(visuals.indexOf(settings.visual) + 1) % visuals.length];
       break;
     case "display":
       displayMode = (displayMode + 1) % 3;
@@ -15184,7 +15226,16 @@ function render() {
     return;
   }
   if (view === "System") {
-    panel.append(choice("Power-off behavior", "offBehavior", ["pause", "stop"]), choice("Visualisation", "visual", ["Spectrum", "Waveform", "VU"]), node("p", "Space play/pause \xB7 arrows track/volume \xB7 M mute \xB7 S shuffle \xB7 R repeat \xB7 E EQ \xB7 L library \xB7 Esc back"));
+    const welcome = node("input");
+    welcome.maxLength = 24;
+    welcome.value = settings.welcomeText;
+    welcome.placeholder = "Welcome text";
+    welcome.setAttribute("aria-label", "Welcome text");
+    welcome.oninput = () => {
+      settings.welcomeText = welcome.value;
+      save();
+    };
+    panel.append(welcome, check("Automatic showroom when idle", "autoDemo"), range("Showroom idle delay (seconds)", "demoDelay", 15, 300), button("Start showroom demo", startDemo), choice("Power-off behavior", "offBehavior", ["pause", "stop"]), choice("Visualisation", "visual", visuals), node("p", "Space play/pause \xB7 arrows track/volume \xB7 M mute \xB7 S shuffle \xB7 R repeat \xB7 E EQ \xB7 L library \xB7 Esc back"));
     return;
   }
   if (view === "Now Playing") {
@@ -15288,6 +15339,34 @@ function render() {
   if (!list.length) panel.append(node("div", "No tracks in this view", "empty"));
 }
 function updateLCD() {
+  demoTick();
+  if (power && Date.now() < bootUntil) {
+    $("title").textContent = settings.welcomeText || "RETRO \u2022 R-06";
+    delete $("title").dataset.value;
+    $("subtitle").textContent = "DIGITAL AUDIO RECEIVER";
+    $("album").textContent = "";
+    $("source").textContent = "BOOT";
+    $("flags").textContent = "";
+    $("art").hidden = true;
+    return;
+  }
+  if (demoStarted && isIdle()) {
+    const seconds = (Date.now() - demoStarted) / 1e3;
+    const titles = ["RETRO \u2022 R-06", "DIGITAL AUDIO", "RGB ILLUMINATION", "10 BAND EQ"];
+    $("title").textContent = titles[Math.floor(seconds / 4) % titles.length];
+    delete $("title").dataset.value;
+    $("subtitle").textContent = "SHOWROOM / DEMO";
+    $("album").textContent = "PRESS ANY CONTROL TO EXIT";
+    $("source").textContent = "DEMO";
+    $("format").textContent = "DISPLAY";
+    $("flags").textContent = "";
+    $("number").textContent = "DEMO";
+    $("elapsed").textContent = "--";
+    $("duration").textContent = "--";
+    $("seek").disabled = true;
+    $("art").hidden = true;
+    return;
+  }
   if (settings.source === "TUNER") {
     const s = tuner.station;
     $("title").textContent = s?.name || "TUNER";
@@ -15307,7 +15386,7 @@ function updateLCD() {
   }
   $("seek").disabled = false;
   $("art").hidden = !artUrl;
-  const t = track(current), boot = Date.now() < bootUntil, title = boot ? "RETRO \u2022 R-06" : t ? [t.title, t.artist, t.album][displayMode] : "NO TRACK";
+  const t = track(current), boot = Date.now() < bootUntil, title = boot ? settings.welcomeText || "RETRO \u2022 R-06" : t ? [t.title, t.artist, t.album][displayMode] : "NO TRACK";
   if ($("title").dataset.value !== title) {
     $("title").dataset.value = title;
     const span = node("span", title);
@@ -15336,7 +15415,28 @@ function updateLCD() {
 function visualize() {
   const c = $("spectrum"), ctx = c.getContext("2d");
   ctx.clearRect(0, 0, c.width, c.height);
-  if (graph && power && !audio.paused) {
+  const time2 = performance.now() / 1e3;
+  ctx.strokeStyle = settings.lcd;
+  ctx.fillStyle = settings.lcd;
+  if (demoStarted && isIdle()) {
+    const t = (Date.now() - demoStarted) / 1e3;
+    const bands = Array.from({ length: 20 }, (_, i) => Math.max(0, Math.min(1, 0.35 + 0.3 * Math.sin(i * 0.7 - t * 4) + 0.3 * Math.max(0, Math.sin(t * 3.8)))));
+    if (Math.floor(t / 4) % 2) wireframe(ctx, c, t, bands);
+    else bands.forEach((b, i) => {
+      for (let y = c.height - 3; y > c.height - b * c.height; y -= 5) ctx.fillRect(i * c.width / 20, y, c.width / 20 - 3, 3);
+    });
+  } else if (power && settings.visual === "Wireframe") {
+    const bands = Array(20).fill(0);
+    if (graph && !audio.paused) {
+      const a = graph.analyser, data = new Uint8Array(a.frequencyBinCount);
+      a.getByteFrequencyData(data);
+      for (let i = 0; i < 20; i++) {
+        const start2 = Math.floor(i * data.length / 20), end = Math.max(start2 + 1, Math.floor((i + 1) * data.length / 20));
+        bands[i] = data.slice(start2, end).reduce((a2, b) => Math.max(a2, b), 0) / 255;
+      }
+    }
+    wireframe(ctx, c, time2, bands);
+  } else if (graph && power && !audio.paused) {
     const a = graph.analyser, data = new Uint8Array(a.frequencyBinCount);
     ctx.fillStyle = settings.lcd;
     ctx.strokeStyle = settings.lcd;

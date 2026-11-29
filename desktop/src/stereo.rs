@@ -333,8 +333,8 @@ pub fn lcd_frame(ui: &mut egui::Ui, rect: Rect, color: Color32, background: Colo
     }
 }
 
-pub const VISUALS: [&str; 6] = [
-    "Spectrum", "Scope", "VU meter", "Dolphins", "Tunnel", "Mixed",
+pub const VISUALS: [&str; 7] = [
+    "Spectrum", "Scope", "VU meter", "Dolphins", "Tunnel", "Mixed", "Wireframe",
 ];
 pub const LIGHT_MODES: [&str; 4] = ["Static", "Breathe", "Rainbow", "Audio pulse"];
 
@@ -366,6 +366,23 @@ pub fn light(
 
 pub fn led_strip(p: &egui::Painter, rect: Rect, colors: [Color32; 2]) {
     draw_led_strip(p, rect, colors, 1.);
+}
+
+pub fn showroom_led_strip(p: &egui::Painter, rect: Rect, time: f32, intensity: f32) {
+    p.rect_filled(rect, 2., Color32::from_gray(6));
+    let width = rect.width() / 48.;
+    let head = (time * 0.65).rem_euclid(1.4) - 0.2;
+    for i in 0..48 {
+        let x = i as f32 / 47.;
+        let distance = (x - head).abs();
+        let gain = (0.14 + 0.86 * (1. - distance * 4.).max(0.).powi(2)) * intensity;
+        let color = Color32::from(egui::ecolor::Hsva::new((time * 0.13 + x * 0.55).rem_euclid(1.), 0.94, 1., 1.))
+            .gamma_multiply(gain.clamp(0., 1.));
+        let segment = Rect::from_min_size(rect.min + Vec2::new(i as f32 * width + 1., 2.),
+            Vec2::new((width - 2.).max(1.), rect.height() - 4.));
+        p.rect_filled(segment.expand(1.5), 2., color.gamma_multiply(0.20));
+        p.rect_filled(segment, 1., color);
+    }
 }
 
 pub fn power_led_strip(
@@ -400,7 +417,79 @@ fn draw_led_strip(p: &egui::Painter, rect: Rect, colors: [Color32; 2], sweep: f3
     }
 }
 
-pub fn power_display(p: &egui::Painter, rect: Rect, color: Color32, on: bool, progress: f32) {
+/// Original perspective mesh, deformed by independent frequency bands.
+fn wireframe(p: &egui::Painter, r: Rect, v: &crate::audio::Visual, color: Color32, time: f32) {
+    let project = |col: usize, row: usize| {
+        let depth = 0.20 + row as f32 / 10. * 0.80;
+        let x = col as f32 / 12. * 2. - 1.;
+        let amplitude = v.bars[(col * 19 / 12).min(19)].clamp(0., 1.);
+        let hill = (x * 8. + row as f32 * 0.8 - time * 2.).sin() * 0.035
+            + amplitude * 0.27 * (0.5 + 0.5 * (row as f32 * 0.9 - time * 3.).cos());
+        Pos2::new(r.center().x + x * depth * r.width() * 0.54,
+            r.top() + r.height() * (0.14 + depth.powi(2) * 0.84 - hill * depth))
+    };
+    for row in 0..=10 {
+        let glow = 0.25 + row as f32 * 0.065;
+        let stroke = Stroke::new(1_f32, color.gamma_multiply(glow));
+        p.add(egui::Shape::line((0..=12).map(|col| project(col, row)).collect(), stroke));
+    }
+    for col in 0..=12 {
+        p.add(egui::Shape::line((0..=10).map(|row| project(col, row)).collect(),
+            Stroke::new(1_f32, color.gamma_multiply(0.48))));
+    }
+}
+
+pub fn showroom_display(p: &egui::Painter, rect: Rect, color: Color32, time: f32) {
+    let r = rect.shrink(12.);
+    let p = p.with_clip_rect(r);
+    let mut demo = crate::audio::Visual::default();
+    let beat = (time * 3.8).sin().max(0.).powi(3);
+    demo.rms = 0.07 + beat * 0.17;
+    for (i, value) in demo.bars.iter_mut().enumerate() {
+        *value = (0.18 + beat * 0.55 + (i as f32 * 0.72 - time * 4.).sin() * 0.20).clamp(0., 1.);
+    }
+    for (i, value) in demo.wave.iter_mut().enumerate() {
+        *value = (i as f32 * 0.35 - time * 5.).sin() * (0.25 + beat * 0.5);
+    }
+    let mode = [0, 1, 2, 3, 4, 5, 6][(time / 4.) as usize % 7];
+    let graph = Rect::from_min_max(Pos2::new(r.center().x, r.top() + 10.), r.right_bottom() - Vec2::new(0., 20.));
+    visualizer(&p, graph, &demo, mode, color, time);
+    p.text(r.left_top(), Align2::LEFT_TOP, "SHOWROOM / DEMO", FontId::monospace(11.), color.gamma_multiply(0.75));
+    p.text(r.left_center() - Vec2::new(0., 5.), Align2::LEFT_CENTER, "RETRO R-06", FontId::monospace(26.), color);
+    let marquee = Rect::from_min_max(r.left_bottom() - Vec2::new(0., 20.), Pos2::new(r.center().x - 8., r.bottom()));
+    let text = "DIGITAL AUDIO  •  RGB ILLUMINATION  •  10 BAND EQ  •  ";
+    let galley = p.layout_no_wrap(text.into(), FontId::monospace(11.), color);
+    let width = galley.size().x.max(1.);
+    let x = marquee.left() - (time * 30.).rem_euclid(width);
+    let clip = p.with_clip_rect(marquee);
+    for offset in [0., width] {
+        clip.galley(Pos2::new(x + offset, marquee.top()), galley.clone(), color);
+    }
+    p.text(r.right_bottom(), Align2::RIGHT_BOTTOM, "PRESS ANY CONTROL TO EXIT", FontId::monospace(9.), color.gamma_multiply(0.65));
+}
+
+pub fn update_display(p: &egui::Painter, rect: Rect, color: Color32, previous: &str, elapsed: f32, audio: Option<bool>, track_count: usize) {
+    let r = rect.shrink(12.);
+    let p = p.with_clip_rect(r);
+    let title = if previous == "unknown" { "PROFILE UPGRADED" } else { "SOFTWARE UPDATE COMPLETE" };
+    p.text(r.center_top(), Align2::CENTER_TOP, title, FontId::monospace(19.), color);
+    p.text(r.center_top() + Vec2::new(0., 28.), Align2::CENTER_TOP,
+        format!("{}  →  V{}", if previous == "unknown" { "PREVIOUS UNKNOWN".to_owned() } else { format!("V{previous}") }, env!("CARGO_PKG_VERSION")), FontId::monospace(15.), color);
+    let audio = match audio { Some(true) => "OUTPUT OPEN", Some(false) => "UNAVAILABLE", None => "CHECKING" };
+    let status = if elapsed < 1.4 {
+        "SYSTEM: RUNNING".to_owned()
+    } else if elapsed < 3.0 {
+        format!("SYSTEM: RUNNING  /  AUDIO: {audio}")
+    } else {
+        format!("SYSTEM: RUNNING  /  AUDIO: {audio}  /  LIBRARY: {track_count} LOADED")
+    };
+    p.text(r.center_bottom() - Vec2::new(0., 23.), Align2::CENTER_BOTTOM, status, FontId::monospace(10.), color);
+    let bar = Rect::from_min_size(r.left_bottom() - Vec2::new(0., 10.), Vec2::new(r.width(), 6.));
+    p.rect_filled(bar, 2., color.gamma_multiply(0.15));
+    p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * (elapsed / 7.).clamp(0., 1.), bar.height())), 2., color);
+}
+
+pub fn power_display(p: &egui::Painter, rect: Rect, color: Color32, on: bool, progress: f32, welcome: &str) {
     let r = rect.shrink(8.);
     let p = p.with_clip_rect(r);
     let center = r.center();
@@ -457,7 +546,7 @@ pub fn power_display(p: &egui::Painter, rect: Rect, color: Color32, on: bool, pr
     let (title, subtitle, fraction) = if on {
         let t = ((progress - 0.27) / 0.73).clamp(0., 1.);
         (
-            "RETRO  /  R-06",
+            welcome,
             if t < 0.35 {
                 "INITIALIZING DIGITAL AUDIO"
             } else if t < 0.72 {
@@ -705,6 +794,7 @@ pub fn visualizer(
                 .collect();
             p.add(egui::Shape::line(points, Stroke::new(1.0_f32, color)));
         }
+        6 => wireframe(&p, graph, v, color, time),
         _ => bars(&p, graph, &v.bars, color),
     }
     // Independent frequency-region activity meters are visible in every mode.

@@ -45,6 +45,7 @@ pub struct Snapshot {
     pub ended: bool,
     pub error: Option<String>,
     pub generation: u64,
+    pub audio_ready: Option<bool>,
 }
 enum Command {
     Load(String, u64),
@@ -53,6 +54,7 @@ enum Command {
     Stop,
     Seek(f32),
     Volume(f32),
+    ProbeAudio,
     Mechanism(&'static str),
     StopMechanism,
     Exit,
@@ -112,6 +114,9 @@ impl Engine {
     }
     pub fn volume(&self, v: f32) {
         let _ = self.tx.send(Command::Volume(v));
+    }
+    pub fn probe_audio(&self) {
+        let _ = self.tx.send(Command::ProbeAudio);
     }
     pub fn mechanism(&self, phase: &'static str) {
         let _ = self.tx.send(Command::Mechanism(phase));
@@ -214,6 +219,12 @@ fn worker(
                 if let Some(s) = &sink {
                     s.set_volume(v)
                 }
+            }
+            Ok(Command::ProbeAudio) => {
+                if output.is_none() {
+                    output = OutputStream::try_default().ok();
+                }
+                state.lock().unwrap().audio_ready = Some(output.is_some());
             }
             Ok(Command::Mechanism(phase)) => {
                 mechanism = None;
