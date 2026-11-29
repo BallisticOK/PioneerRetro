@@ -283,6 +283,39 @@ impl DiscChange {
     }
 }
 
+/// Random playback order indexed into the unchanged disc or queue.
+#[derive(Default)]
+struct ShuffleOrder {
+    queue: Vec<String>,
+    order: Vec<usize>,
+}
+impl ShuffleOrder {
+    fn next(&mut self, queue: &[String], current: Option<usize>, step: isize, ended: bool, repeat: u8) -> Option<usize> {
+        if queue.is_empty() {
+            return None;
+        }
+        if self.queue != queue {
+            self.queue = queue.to_vec();
+            self.order = (0..queue.len()).collect();
+            self.order.shuffle(&mut rand::thread_rng());
+            if let Some(position) = self.order.iter().position(|&i| Some(i) == current) {
+                self.order.swap(0, position);
+            }
+        }
+        let Some(position) = self.order.iter().position(|&i| Some(i) == current) else {
+            return self.order.first().copied();
+        };
+        if step < 0 && position == 0 {
+            return None;
+        }
+        let next = position as isize + step;
+        if next >= self.order.len() as isize && ended && repeat == 0 {
+            return None;
+        }
+        Some(self.order[next.rem_euclid(self.order.len() as isize) as usize])
+    }
+}
+
 pub struct App {
     db: Database,
     tracks: Vec<Track>,
@@ -297,6 +330,7 @@ pub struct App {
     group: Option<String>,
     current: Option<String>,
     queue_index: Option<usize>,
+    shuffle_order: ShuffleOrder,
     generation: u64,
     ended_generation: Option<u64>,
     power: bool,
@@ -394,6 +428,7 @@ impl App {
             group: None,
             current: None,
             queue_index: None,
+            shuffle_order: ShuffleOrder::default(),
             generation: 0,
             ended_generation: None,
             power: true,
@@ -552,6 +587,7 @@ impl App {
     }
     fn clear_disc(&mut self) {
         if self.disc.take().is_some() || self.disc_change.is_some() {
+            self.shuffle_order = ShuffleOrder::default();
             self.disc_change = None;
             self.disc_sound_phase = None;
             self.engine.stop_mechanism();
@@ -569,6 +605,7 @@ impl App {
             self.status = "Disc has no tracks".into();
             return;
         }
+        self.shuffle_order = ShuffleOrder::default();
         if self
             .disc
             .as_ref()
@@ -808,6 +845,7 @@ impl App {
         self.tuner.stop();
         self.radio_mode = false;
         if !keep_queue {
+            self.shuffle_order = ShuffleOrder::default();
             self.queue = self.filtered();
             if !self.queue.contains(&path) {
                 self.queue.insert(0, path.clone())
@@ -1006,9 +1044,14 @@ impl App {
             .queue_index
             .map(|i| i as isize + step)
             .unwrap_or(if step > 0 { 0 } else { len as isize - 1 });
-        if self.settings.shuffle && len > 1 {
-            let choices: Vec<_> = (0..len).filter(|i| Some(*i) != self.queue_index).collect();
-            next = *choices.choose(&mut rand::thread_rng()).unwrap() as isize
+        if self.settings.shuffle {
+            let Some(index) = self.shuffle_order.next(&self.queue, self.queue_index, step, ended, self.settings.repeat) else {
+                if ended {
+                    self.status = "Queue complete".into();
+                }
+                return;
+            };
+            next = index as isize;
         }
         if next < 0 || next >= len as isize {
             if ended && self.settings.repeat == 0 {
@@ -1152,7 +1195,10 @@ impl App {
             }
             "next" => self.next(1, false),
             "repeat" => self.settings.repeat = (self.settings.repeat + 1) % 3,
-            "shuffle" => self.settings.shuffle = !self.settings.shuffle,
+            "shuffle" => {
+                self.settings.shuffle = !self.settings.shuffle;
+                self.shuffle_order = ShuffleOrder::default();
+            }
             "mute" => self.settings.mute = !self.settings.mute,
             "fav" => {
                 if self.radio_mode {
@@ -1744,7 +1790,7 @@ impl App {
                     ("1  PLAY / PAUSE", "play", playing),
                     ("2  STOP", "stop", false),
                     ("3  RPT", "repeat", self.settings.repeat > 0),
-                    ("4  RDM", "shuffle", self.settings.shuffle),
+                    ("4  SHUFFLE", "shuffle", self.settings.shuffle),
                     ("5  FAV", "fav", favorite),
                     if self.radio_mode {
                         ("6  PRESETS", "Radio Presets", false)
@@ -2482,21 +2528,18 @@ impl App {
                     self.dirty = true;
                     return;
                 }
-                if ui.button("Insert disc").clicked() {
-                    self.settings.shuffle = false;
-                    let disc = self.playlists[i].clone();
-                    self.load_disc(disc.name, disc.tracks, 0);
+                if ui.selectable_label(self.settings.shuffle, if self.settings.shuffle { "Shuffle: ON" } else { "Shuffle: OFF" })
+                    .on_hover_text("Shuffle playback order for the inserted disc")
+                    .clicked()
+                {
+                    self.action("shuffle");
                 }
-                if ui.button("Shuffle disc").clicked() {
-                    self.settings.shuffle = true;
+                if ui.button("Insert disc").clicked() {
                     let disc = self.playlists[i].clone();
-                    if !disc.tracks.is_empty() {
-                        let index = *(0..disc.tracks.len())
-                            .collect::<Vec<_>>()
-                            .choose(&mut rand::thread_rng())
-                            .unwrap();
-                        self.load_disc(disc.name, disc.tracks, index);
-                    }
+                    let index = if self.settings.shuffle && !disc.tracks.is_empty() {
+                        rand::Rng::gen_range(&mut rand::thread_rng(), 0..disc.tracks.len())
+                    } else { 0 };
+                    self.load_disc(disc.name, disc.tracks, index);
                 }
             });
             if self.group.is_none() {
@@ -2527,6 +2570,7 @@ impl App {
         {
             self.queue.clear();
             self.queue_index = None;
+            self.shuffle_order = ShuffleOrder::default();
             self.dirty = true
         }
         if self.group.is_some()
@@ -2592,6 +2636,7 @@ impl App {
                                         );
                                     }
                                 } else if self.view == "Queue" {
+                                    self.shuffle_order = ShuffleOrder::default();
                                     self.queue_index = Some(indices[row]);
                                     self.play(path.clone(), true)
                                 } else {
@@ -2980,6 +3025,26 @@ impl Drop for App {
 #[cfg(test)]
 mod disc_tests {
     use super::*;
+    #[test]
+    fn shuffle_visits_every_track_and_respects_repeat() {
+        let queue: Vec<_> = (0..8).map(|i| i.to_string()).collect();
+        let mut shuffle = ShuffleOrder::default();
+        let mut current = 3;
+        let mut visited = vec![current];
+        for _ in 1..queue.len() {
+            current = shuffle.next(&queue, Some(current), 1, true, 0).unwrap();
+            assert!(!visited.contains(&current));
+            visited.push(current);
+        }
+        assert_eq!(shuffle.next(&queue, Some(current), 1, true, 0), None);
+        assert_eq!(shuffle.next(&queue, Some(current), -1, false, 0), Some(visited[6]));
+        assert_eq!(shuffle.next(&queue, Some(current), 1, true, 1), Some(3));
+        assert_eq!(shuffle.next(&queue, Some(3), -1, false, 0), None);
+        let single = vec!["one".into()];
+        assert_eq!(shuffle.next(&single, None, 1, false, 0), Some(0));
+        assert_eq!(shuffle.next(&single, Some(0), 1, true, 0), None);
+        assert_eq!(shuffle.next(&single, Some(0), 1, true, 1), Some(0));
+    }
     #[test]
     fn disc_change_phases() {
         let change = DiscChange {

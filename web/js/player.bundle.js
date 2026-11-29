@@ -10010,6 +10010,38 @@ var Tuner = class {
   }
 };
 
+// js/shuffle.js
+var ShuffleOrder = class {
+  constructor() {
+    this.reset();
+  }
+  reset() {
+    this.queue = [];
+    this.order = [];
+  }
+  next(queue2, current2, step, ended, repeat) {
+    if (!queue2.length) return null;
+    if (queue2.length !== this.queue.length || queue2.some((id2, i) => id2 !== this.queue[i])) {
+      this.queue = [...queue2];
+      this.order = queue2.map((_, i) => i);
+      for (let i = this.order.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [this.order[i], this.order[j]] = [this.order[j], this.order[i]];
+      }
+      const position2 = this.order.indexOf(current2);
+      if (position2 >= 0) {
+        [this.order[0], this.order[position2]] = [this.order[position2], this.order[0]];
+      }
+    }
+    const position = this.order.indexOf(current2);
+    if (position < 0) return this.order[0];
+    if (step < 0 && position === 0) return null;
+    const next2 = position + step;
+    if (next2 >= this.order.length && ended && !repeat) return null;
+    return this.order[(next2 + this.order.length) % this.order.length];
+  }
+};
+
 // node_modules/music-metadata/lib/core.js
 init_core();
 init_APEv2Parser();
@@ -14654,6 +14686,7 @@ var objectUrl;
 var artUrl;
 var loadSequence = 0;
 var playingQueueIndex = -1;
+var shuffleOrder = new ShuffleOrder();
 var views = ["Now Playing", "All Songs", "Artists", "Albums", "Genres", "Recently Added", "Recently Played", "Playlists", "Favourites", "Queue", "Equalizer", "Audio", "Illumination", "Tuner", "Bluetooth", "System"];
 var status = (message) => $("status").textContent = message;
 var tuner = new Tuner({ changed: () => {
@@ -14815,6 +14848,7 @@ async function playTrack(trackId, fromQueue = false) {
   }
   const sequence = ++loadSequence;
   if (!fromQueue) {
+    shuffleOrder.reset();
     queue = filtered().map((x) => x.id);
     if (!queue.includes(trackId)) queue = [trackId, ...queue];
     playingQueueIndex = queue.indexOf(trackId);
@@ -14859,10 +14893,13 @@ function next(step = 1, ended = false) {
     audio.play().catch((e) => status(e.message));
     return;
   }
-  let n = playingQueueIndex + step;
-  if (settings.shuffle && queue.length > 1) {
-    let candidates = queue.map((_, i) => i).filter((i) => i !== playingQueueIndex);
-    n = candidates[Math.floor(Math.random() * candidates.length)];
+  let n = playingQueueIndex < 0 ? step > 0 ? 0 : queue.length - 1 : playingQueueIndex + step;
+  if (settings.shuffle) {
+    n = shuffleOrder.next(queue, playingQueueIndex, step, ended, settings.repeat);
+    if (n === null) {
+      if (ended) status("Queue complete");
+      return;
+    }
   }
   if (n >= queue.length || n < 0) {
     if (ended && !settings.repeat) {
@@ -14982,6 +15019,8 @@ function action(a) {
       break;
     case "shuffle":
       settings.shuffle = !settings.shuffle;
+      shuffleOrder.reset();
+      if (view === "Playlists") render();
       break;
     case "mute":
       settings.muted = !settings.muted;
@@ -15038,6 +15077,7 @@ function row(t, i) {
   const actions = node("div", void 0, "actions");
   actions.append(button("\u25B6", () => {
     if (view === "Queue" || view === "Playlists") {
+      shuffleOrder.reset();
       if (view === "Playlists") queue = [...playlists.find((p) => p.id === group)?.tracks || []];
       playingQueueIndex = i;
       playTrack(t.id, true);
@@ -15127,6 +15167,12 @@ function check(label, key) {
   };
   l.prepend(input);
   return l;
+}
+function shuffleToggle() {
+  const b = button(settings.shuffle ? "Shuffle: ON" : "Shuffle: OFF", () => action("shuffle"));
+  b.classList.toggle("active", settings.shuffle);
+  b.setAttribute("aria-pressed", String(settings.shuffle));
+  return b;
 }
 function render() {
   nav.replaceChildren(...views.map((v) => {
@@ -15296,12 +15342,9 @@ function render() {
         save();
         render();
       }
-    }), button("Play all", () => {
-      queue = [...p.tracks];
-      playingQueueIndex = 0;
-      if (queue.length) playTrack(queue[0], true);
-    }), button("Shuffle play", () => {
-      settings.shuffle = true;
+    }), shuffleToggle(), button("Play all", () => {
+      if (!p.tracks.length) return;
+      shuffleOrder.reset();
       queue = [...p.tracks];
       playingQueueIndex = -1;
       next();
@@ -15321,6 +15364,7 @@ function render() {
   if (view === "Queue") panel.append(button("Clear queue", () => {
     queue = [];
     playingQueueIndex = -1;
+    shuffleOrder.reset();
     save();
     render();
   }));
@@ -15410,7 +15454,11 @@ function updateLCD() {
   $("duration").textContent = time(audio.duration || t?.duration);
   $("seek").max = Number.isFinite(audio.duration) ? audio.duration : 1;
   if (document.activeElement !== $("seek")) $("seek").value = audio.currentTime;
-  for (const [a, on] of [["repeat", settings.repeat], ["shuffle", settings.shuffle], ["play", !audio.paused], ["favorite", favorites.includes(current)]]) document.querySelector('[data-action="' + a + '"]').classList.toggle("active", !!on);
+  for (const [a, on] of [["repeat", settings.repeat], ["shuffle", settings.shuffle], ["play", !audio.paused], ["favorite", favorites.includes(current)]]) {
+    const b = document.querySelector('[data-action="' + a + '"]');
+    b.classList.toggle("active", !!on);
+    if (a === "shuffle") b.setAttribute("aria-pressed", String(!!on));
+  }
 }
 function visualize() {
   const c = $("spectrum"), ctx = c.getContext("2d");
