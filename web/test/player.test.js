@@ -1,0 +1,36 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { resolve, extname } from 'node:path';
+const root=resolve(import.meta.dirname,'..'), fixtures=resolve(root,'../tests/fixtures');
+const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.url==='/'?'/index.html':req.url));if(!path.startsWith(root))throw Error();res.setHeader('Content-Type',({'.js':'text/javascript','.html':'text/html','.css':'text/css'})[extname(path)]||'application/octet-stream');res.end(await readFile(path))}catch{res.writeHead(404).end()}});
+test('Edge real library, audio and persistence',async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));const browser=await chromium.launch({channel:'msedge',headless:true});try{
+const page=await browser.newPage({viewport:{width:1200,height:850}});
+const errors=[];page.on('pageerror',e=>errors.push(e.message));
+await page.addInitScript(()=>{const original=AudioContext.prototype.createGain;AudioContext.prototype.createGain=function(){const n=original.call(this);window.qaGain=n;return n};const filter=AudioContext.prototype.createBiquadFilter;window.qaFilters=[];AudioContext.prototype.createBiquadFilter=function(){const n=filter.call(this);window.qaFilters.push(n);return n};const analyser=AudioContext.prototype.createAnalyser;AudioContext.prototype.createAnalyser=function(){const n=analyser.call(this);window.qaAnalyser=n;return n}});
+await page.goto('http://127.0.0.1:'+server.address().port);
+await page.getByRole('button',{name:'All Songs',exact:true}).click();
+await page.locator('#files').setInputFiles(['tone.wav','tone.mp3','tone.flac','tone.ogg','tone.aac','tone.m4a','artwork.mp3'].map(x=>resolve(fixtures,x)));
+await page.waitForFunction(()=>document.querySelectorAll('.track').length===7);
+await page.locator('#search').fill('Artwork Tone');assert.equal(await page.locator('.track').count(),1);
+await page.locator('.track').getByRole('button',{name:'▶',exact:true}).click();
+await page.waitForFunction(()=>document.querySelector('audio').currentTime>0.3);
+await page.waitForFunction(()=>document.querySelector('#art').naturalWidth>0);
+await page.locator('#seek').evaluate(e=>{e.value=5;e.dispatchEvent(new Event('input'))});
+await page.waitForFunction(()=>document.querySelector('audio').currentTime>=5);
+await page.locator('#volume').evaluate(e=>{e.value=35;e.dispatchEvent(new Event('input'))});
+await page.waitForFunction(()=>Math.abs(window.qaGain.gain.value-0.1925)<0.01);
+await page.getByRole('button',{name:'Equalizer',exact:true}).click();
+await page.getByRole('button',{name:'Super Bass',exact:true}).click();
+await page.waitForFunction(()=>window.qaFilters.some(f=>f.type==='peaking'&&f.gain.value>7));
+await page.waitForFunction(()=>{const a=window.qaAnalyser,d=new Uint8Array(a.frequencyBinCount);a.getByteFrequencyData(d);return d.some(v=>v>30)});
+await page.screenshot({path:resolve(root,'../tests/screenshots/web-desktop.png')});
+await page.getByRole('button',{name:'Playlists',exact:true}).click();await page.getByPlaceholder('Playlist name').fill('QA Mix');await page.getByRole('button',{name:'Create',exact:true}).click();await page.getByRole('button',{name:'QA Mix (0)',exact:true}).click();await page.locator('#panel select').selectOption({label:'Artwork Tone'});
+await page.reload();await page.getByRole('button',{name:'Playlists',exact:true}).click();await page.getByRole('button',{name:'QA Mix (1)',exact:true}).click();assert.equal(await page.locator('.track').count(),1);assert.equal(await page.locator('#volume').inputValue(),'35');
+await page.getByRole('button',{name:'All Songs',exact:true}).click();
+const results={};for(const ext of ['WAV','MP3','FLAC','OGG','AAC','M4A']){const row=page.locator('.track').filter({has:page.locator('strong[title*=" • '+ext+' • "]')}).first();if(!await row.count()){results[ext]='metadata row missing';continue}await row.getByRole('button',{name:'▶',exact:true}).click();try{await page.waitForFunction(()=>document.querySelector('audio').currentTime>0.15,{},{timeout:3500});results[ext]='played'}catch{results[ext]='unavailable'}}
+console.log('Edge codec matrix',results);assert.deepEqual(results,Object.fromEntries(['WAV','MP3','FLAC','OGG','AAC','M4A'].map(x=>[x,'played'])));
+await page.setViewportSize({width:390,height:844});await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:resolve(root,'../tests/screenshots/web-mobile.png')});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));assert.deepEqual(errors,[]);
+}finally{await browser.close();await new Promise(r=>server.close(r))}});

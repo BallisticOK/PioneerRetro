@@ -1,0 +1,33 @@
+[package]
+name = "pioneer-retro"
+version = "0.2.13"
+edition = "2021"
+
+[dependencies]
+raw-window-handle = "0.6"
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+cpal = "0.15.3"
+rodio = { version = "0.20", default-features = false, features = ["wav", "flac", "vorbis", "symphonia-aac", "symphonia-isomp4", "symphonia-mp3", "symphonia-alac"] }
+lofty = "0.22"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+rfd = "0.15"
+directories = "6"
+walkdir = "2"
+rand = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+chrono = "0.4"
+symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "alac"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Foundation", "Devices_Geolocation", "Devices_Enumeration", "Media_Audio", "Media_Playback", "Media_Core", "Media_MediaProperties", "Media_Render", "Win32_System_WinRT", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Threading"] }
+
+windows-registry = "0.6.1"
+

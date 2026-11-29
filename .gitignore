@@ -1,0 +1,15 @@
+﻿web/node_modules/
+desktop/target/
+tests/native-profile/
+*.sqlite-wal
+*.sqlite-shm
+
+dist/
+references/images/
+.env
+.env.*
+*.pfx
+*.pem
+*.key
+*.sqlite
+__pycache__/

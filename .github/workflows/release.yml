@@ -1,0 +1,78 @@
+﻿name: Build and publish receiver
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pioneer-retro-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install Rust and installer compiler
+        shell: pwsh
+        run: |
+          rustup update stable
+          rustup default stable
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content desktop/Cargo.toml -Raw), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
+          if (!$version) { throw 'Invalid version' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Test and build all editions
+        shell: pwsh
+        run: ./scripts/build-release.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PioneerRetro-${{ steps.version.outputs.version }}
+          path: |
+            dist/PioneerRetro-${{ steps.version.outputs.version }}-x64.exe
+            dist/PioneerRetro-Setup-${{ steps.version.outputs.version }}-x64.exe
+            dist/PioneerRetro-Web-${{ steps.version.outputs.version }}.zip
+            dist/SHA256SUMS-${{ steps.version.outputs.version }}.txt
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PioneerRetro-${{ needs.build.outputs.version }}
+          path: release
+      - name: Publish versioned GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $tag = "v$env:VERSION"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Version $tag already published. Increment Cargo.toml for the next release."
+            exit 0
+          }
+          $files = @(Get-ChildItem release -File | Select-Object -ExpandProperty FullName)
+          if ($files.Count -ne 4) { throw 'Missing release assets' }
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Pioneer Retro $tag" --generate-notes --latest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+

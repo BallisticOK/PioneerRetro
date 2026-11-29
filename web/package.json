@@ -1,0 +1,1 @@
+{"name":"pioneer-retro-web","version":"0.2.0","private":true,"type":"module","scripts":{"build":"esbuild js/player.js --bundle --format=esm --outfile=js/player.bundle.js","test":"node --test"},"dependencies":{"music-metadata":"^11.0.0"},"devDependencies":{"esbuild":"^0.25.0","playwright":"^1.65.1"}}
