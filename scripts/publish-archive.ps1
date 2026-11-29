@@ -1,4 +1,4 @@
-﻿param([string]$Repository = 'BallisticOK/PioneerRetro')
+param([string]$Repository = 'BallisticOK/PioneerRetro')
 $ErrorActionPreference = 'Stop'
 if ($Repository -ne 'BallisticOK/PioneerRetro') { throw 'Unexpected repository' }
 $login = gh api user --jq .login
@@ -10,8 +10,11 @@ $versions = Get-ChildItem $dist -File | ForEach-Object {
 } | Where-Object { [version]$_ -le [version]'0.2.12' } | Sort-Object { [version]$_ } -Unique
 foreach ($version in $versions) {
     $tag = "v$version"
+    $ErrorActionPreference = 'Continue'
     gh release view $tag --repo $Repository --json tagName 2>$null
-    if ($LASTEXITCODE -eq 0) { Write-Host "$tag already exists"; continue }
+    $exists = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = 'Stop'
+    if ($exists) { Write-Host "$tag already exists"; continue }
     $files = @(Get-ChildItem $dist -File | Where-Object {
         $_.Name -in @("PioneerRetro-$version-x64.exe", "PioneerRetro-Setup-$version-x64.exe", "PioneerRetro-Web-$version.zip")
     } | Select-Object -ExpandProperty FullName)

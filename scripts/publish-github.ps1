@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 $repo = 'BallisticOK/PioneerRetro'
 $root = Split-Path $PSScriptRoot -Parent
 $gh = Get-Command gh.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
@@ -9,12 +9,15 @@ $login = & $gh api user --jq .login
 if ($LASTEXITCODE -or $login -ne 'BallisticOK') { throw 'Authenticate GitHub CLI as BallisticOK before publishing.' }
 Push-Location $root
 try {
-    $remote = git remote get-url origin 2>$null
-    if ($LASTEXITCODE -eq 0 -and $remote -notin @("https://github.com/$repo.git", "https://github.com/$repo", "git@github.com:$repo.git")) {
+    $remote = if ((git remote) -contains 'origin') { git remote get-url origin } else { $null }
+    if ($remote -and $remote -notin @("https://github.com/$repo.git", "https://github.com/$repo", "git@github.com:$repo.git")) {
         throw 'Origin points to an unexpected repository'
     }
+    $ErrorActionPreference = 'Continue'
     & $gh repo view $repo --json nameWithOwner 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    $exists = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = 'Stop'
+    if (!$exists) {
         & $gh repo create $repo --public --description 'RETRO digital audio receiver for Windows and web'
         if ($LASTEXITCODE) { throw 'Repository creation failed' }
     }
