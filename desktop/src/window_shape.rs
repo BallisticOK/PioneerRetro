@@ -43,9 +43,9 @@ impl Outline {
     }
 }
 
-/// Windows GL drivers may present transparent framebuffer pixels as opaque black.
-/// Clip the real HWND to the painted receiver and drawer so the desktop is visible
-/// and receives pointer input outside the hardware silhouette.
+/// Clip the opaque HWND to the painted receiver and drawer. The desktop remains
+/// visible and receives pointer input outside the hardware silhouette, without
+/// requiring transparent OpenGL window compositing.
 #[derive(Default)]
 pub struct WindowShape {
     applied: Option<(isize, Outline, Option<Outline>)>,

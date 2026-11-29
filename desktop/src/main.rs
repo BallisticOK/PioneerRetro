@@ -22,7 +22,9 @@ fn main() -> eframe::Result {
             .with_inner_size([640., 245.])
             .with_min_inner_size([480., 184.])
             .with_max_inner_size([1280., 1188.])
-            .with_transparent(true)
+            // The native window region provides the receiver silhouette. An opaque
+            // framebuffer avoids the Windows blur-behind compositing path on redraw.
+            .with_transparent(false)
             .with_decorations(false)
             .with_resizable(true)
             .with_icon(egui::IconData {

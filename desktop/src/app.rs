@@ -2720,7 +2720,7 @@ impl App {
 }
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0., 0., 0., 0.]
+        [16. / 255., 17. / 255., 20. / 255., 1.]
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
