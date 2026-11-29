@@ -50,6 +50,7 @@ pub struct Snapshot {
 enum Command {
     Load(String, u64),
     Toggle,
+    Resume,
     Pause,
     Stop,
     Seek(f32),
@@ -105,6 +106,9 @@ impl Engine {
     }
     pub fn pause(&self) {
         let _ = self.tx.send(Command::Pause);
+    }
+    pub fn resume(&self) {
+        let _ = self.tx.send(Command::Resume);
     }
     pub fn stop(&self) {
         let _ = self.tx.send(Command::Stop);
@@ -171,7 +175,7 @@ fn worker(
                     Err(e) => error = Some(e),
                 }
             }
-            Ok(Command::Toggle) => {
+            Ok(command @ (Command::Toggle | Command::Resume)) => {
                 if sink.as_ref().is_none_or(|s| s.empty()) && !path.is_empty() {
                     match make_sink(&mut output, &path, volume, dsp.clone(), spectrum.clone()) {
                         Ok((new, len)) => {
@@ -182,7 +186,7 @@ fn worker(
                         Err(e) => error = Some(e),
                     }
                 } else if let Some(s) = &sink {
-                    if s.is_paused() {
+                    if s.is_paused() || matches!(command, Command::Resume) {
                         s.play();
                         armed = true
                     } else {

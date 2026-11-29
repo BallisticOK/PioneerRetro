@@ -4,6 +4,7 @@ mod audio;
 mod database;
 mod disc_art;
 mod library;
+mod media_controls;
 mod window_shape;
 mod radio;
 mod receiver;
@@ -22,8 +23,7 @@ fn main() -> eframe::Result {
             .with_inner_size([640., 245.])
             .with_min_inner_size([480., 184.])
             .with_max_inner_size([1280., 1188.])
-            // The native window region provides the receiver silhouette. An opaque
-            // framebuffer avoids the Windows blur-behind compositing path on redraw.
+            // Keep the compositor surface opaque; native sizing preserves the cabinet proportions.
             .with_transparent(false)
             .with_decorations(false)
             .with_resizable(true)

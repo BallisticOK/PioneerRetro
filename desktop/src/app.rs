@@ -366,7 +366,12 @@ pub struct App {
     bluetooth_mode: bool,
     drawer_open: bool,
     updater: crate::updater::Updater,
-    window_shape: crate::window_shape::WindowShape,
+    window_aspect: crate::window_shape::WindowAspect,
+    window_size: Option<Vec2>,
+    window_size_changed: Instant,
+    resize_corrected: bool,
+    media_controls: Option<crate::media_controls::MediaControls>,
+    media_initialized: bool,
     pinned: bool,
     disc: Option<Disc>,
     disc_change: Option<DiscChange>,
@@ -413,6 +418,7 @@ impl App {
         style.visuals.selection.bg_fill = Color32::from_rgb(20, 79, 105);
         cc.egui_ctx.set_style(style);
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        cc.egui_ctx.set_zoom_factor(0.8);
         let tuner = crate::receiver::Tuner::new(engine.dsp.clone(), engine.spectrum.clone());
         let mut app = Self {
             tracks: db.tracks()?,
@@ -464,7 +470,12 @@ impl App {
             bluetooth_mode: false,
             drawer_open: false,
             updater: Default::default(),
-            window_shape: Default::default(),
+            window_aspect: Default::default(),
+            window_size: None,
+            window_size_changed: Instant::now(),
+            resize_corrected: false,
+            media_controls: None,
+            media_initialized: false,
             pinned: false,
             disc: None,
             disc_change: None,
@@ -2765,38 +2776,53 @@ impl App {
 }
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [16. / 255., 17. / 255., 20. / 255., 1.]
+        [0.035, 0.039, 0.05, 1.]
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // Read the actual client size before egui starts its layout pass. Only
+        // change zoom when the window width changes, never in response to hover.
+        let Some(rect) = input.screen_rect else { return; };
+        let size = rect.size() * ctx.zoom_factor();
+        if !size.is_finite() || size.x <= 0. || size.y <= 0. { return; }
+        if self.window_size.is_none_or(|previous| (size - previous).length() > 0.5) {
+            self.window_size = Some(size);
+            self.window_size_changed = Instant::now();
+            self.resize_corrected = false;
+        }
+        let scale = (size.x / crate::window_shape::DESIGN_WIDTH).clamp(0.6, 1.6);
+        if (ctx.zoom_factor() - scale).abs() > 0.0005 {
+            ctx.set_zoom_factor(scale);
+        }
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Keep the original faceplate proportions while the native window is resized.
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::{
-            Foundation::{HWND, RECT},
-            UI::WindowsAndMessaging::GetClientRect,
-        };
-        let zoom = ctx.zoom_factor();
-        let native_scale = ctx.native_pixels_per_point().unwrap_or(1.);
-        let native_size = _frame
-            .window_handle()
-            .ok()
-            .and_then(|handle| {
-                let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                    return None;
-                };
-                let mut rect = RECT::default();
-                unsafe { GetClientRect(HWND(handle.hwnd.get() as *mut _), &mut rect) }.ok()?;
-                Some(
-                    Vec2::new(
-                        (rect.right - rect.left) as f32,
-                        (rect.bottom - rect.top) as f32,
-                    ) / native_scale,
-                )
-            })
-            .unwrap_or_else(|| ctx.screen_rect().size() * zoom);
-        let scale = (native_size.x / 800.).clamp(0.6, 1.6);
-        if (scale - zoom).abs() > 0.001 {
-            ctx.set_zoom_factor(scale);
+        use windows::Media::{MediaPlaybackStatus, SystemMediaTransportControlsButton as Button};
+        if !self.media_initialized {
+            self.media_initialized = true;
+            match crate::media_controls::MediaControls::new(_frame, ctx) {
+                Ok(controls) => self.media_controls = Some(controls),
+                Err(error) => eprintln!("Windows media controls unavailable: {error}"),
+            }
+        }
+        let commands = self.media_controls.as_ref().map(|controls| controls.drain()).unwrap_or_default();
+        for command in commands {
+            if !self.power || self.bluetooth_mode || self.disc_change.is_some() { continue; }
+            match command {
+                Button::Play => {
+                    if self.radio_mode && self.tuner.has_player() { self.tuner.set_paused(false); }
+                    else if !self.radio_mode && self.current.is_some() { self.engine.resume(); }
+                    else { self.toggle(); }
+                }
+                Button::Pause => {
+                    if self.radio_mode { self.tuner.set_paused(true); }
+                    else { self.engine.pause(); }
+                }
+                Button::Next => self.action("next"),
+                Button::Previous => self.action("prev"),
+                Button::Stop => self.action("stop"),
+                _ => {}
+            }
         }
         if self.updater.tick(self.settings.auto_update) {
             self.status = "New software available - open Updates".into();
@@ -2890,18 +2916,18 @@ impl eframe::App for App {
             }
         }
         let mut cabinet = Rect::NOTHING;
-        let mut drawer = None;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::TRANSPARENT)
+                    .fill(Color32::from_rgb(9, 10, 13))
                     .inner_margin(4),
             )
             .show(ctx, |ui| {
+                ui.set_width(crate::window_shape::DESIGN_WIDTH - 8.);
                 cabinet = self.face(ui);
                 if self.view != "Now Playing" && self.drawer_open {
                     ui.add_space(6.);
-                    let frame = egui::Frame::new()
+                    egui::Frame::new()
                         .fill(Color32::from_rgb(24, 26, 31))
                         .stroke(Stroke::new(1.0_f32, Color32::from_gray(65)))
                         .corner_radius(5)
@@ -2939,11 +2965,8 @@ impl eframe::App for App {
                                 }
                             }
                         });
-                    drawer = Some(frame.response.rect);
                 }
             });
-        self.window_shape
-            .update(_frame, ctx.pixels_per_point(), cabinet, drawer);
         let shortcuts = if self.radio_capture.is_some() {
             Vec::new()
         } else {
@@ -2954,16 +2977,7 @@ impl eframe::App for App {
                 .collect()
         };
         self.radio_hotkeys.sync(shortcuts);
-        let open = self.view != "Now Playing";
-        let desired = Vec2::new(800., if open { 742. } else { 306. }) * (scale / zoom);
-        if (scale - zoom).abs() <= 0.001
-            && (open != self.drawer_open || (native_size.y - desired.y * zoom).abs() > 2.)
-        {
-            self.drawer_open = open;
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(desired));
-            ctx.request_repaint();
-        }
-        // Keep the resize grip on the physical cabinet, inside the native outline.
+        // Native sizing constrains the aspect ratio before the surface changes.
         let grip = Rect::from_min_size(cabinet.max - Vec2::splat(21.), Vec2::splat(16.));
         egui::Area::new(egui::Id::new("resize-grip"))
             .order(egui::Order::Foreground)
@@ -2979,18 +2993,52 @@ impl eframe::App for App {
                         Stroke::new(1_f32, Color32::from_gray(110)),
                     );
                 }
-                if response.drag_started()
-                    || (response.is_pointer_button_down_on()
-                        && ui.input(|i| i.pointer.primary_pressed()))
-                {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(
-                        egui::viewport::ResizeDirection::SouthEast,
-                    ));
+                if response.drag_started() || (response.is_pointer_button_down_on()
+                    && ui.input(|i| i.pointer.primary_pressed())) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(egui::viewport::ResizeDirection::SouthEast));
                 }
                 response
                     .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
                     .on_hover_text("Drag to resize receiver");
             });
+        let open = self.view != "Now Playing";
+        self.window_aspect.update(_frame, open);
+        let drawer_changed = open != self.drawer_open;
+        if let Some(size) = self.window_size {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+            let scale = (size.x / crate::window_shape::DESIGN_WIDTH).clamp(0.6, 1.6);
+            let desired = Vec2::new(crate::window_shape::DESIGN_WIDTH, crate::window_shape::design_height(open)) * scale;
+            let settled = self.window_size_changed.elapsed() >= Duration::from_millis(180)
+                && unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } >= 0;
+            // A programmatic resize may bypass WM_SIZING. Repair its height once
+            // after the size settles instead of fighting the user's drag every frame.
+            if drawer_changed || (!self.resize_corrected && settled && (size - desired).length() > 2.) {
+                self.resize_corrected = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(desired / ctx.zoom_factor()));
+                ctx.request_repaint();
+            }
+        }
+        if drawer_changed {
+            self.drawer_open = open;
+            ctx.request_repaint();
+        }
+        let metadata = if !self.power || self.bluetooth_mode || self.disc_change.is_some() {
+            None
+        } else if self.radio_mode {
+            self.tuner.station().map(|station| crate::media_controls::Metadata {
+                title: station.name.clone(), artist: station.genre.clone(), album: "Internet radio".into(),
+            })
+        } else {
+            self.current.as_ref().and_then(|path| self.get(path)).map(|track| crate::media_controls::Metadata {
+                title: track.title.clone(), artist: track.artist.clone(), album: track.album.clone(),
+            })
+        };
+        let status = if metadata.is_none() { MediaPlaybackStatus::Closed }
+            else if if self.radio_mode { self.tuner.playing() } else { self.engine.snapshot().playing } { MediaPlaybackStatus::Playing }
+            else { MediaPlaybackStatus::Paused };
+        if let Some(controls) = &mut self.media_controls {
+            let _ = controls.sync(metadata, status);
+        }
         if self.settings.always_on_top != self.pinned {
             self.pinned = self.settings.always_on_top;
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.pinned {

@@ -85,6 +85,9 @@ impl Radio {
     pub fn toggle(&self) {
         self.state.paused.fetch_xor(true, Ordering::AcqRel);
     }
+    pub fn set_paused(&self, paused: bool) {
+        self.state.paused.store(paused, Ordering::Release);
+    }
     pub fn error(&self) -> Option<String> {
         self.state.error.lock().unwrap().clone()
     }

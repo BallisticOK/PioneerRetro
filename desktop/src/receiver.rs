@@ -255,6 +255,11 @@ impl Tuner {
             p.toggle();
         }
     }
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(p) = &self.player {
+            p.set_paused(paused);
+        }
+    }
     pub fn stop(&mut self) {
         self.player = None;
         self.selected = None;

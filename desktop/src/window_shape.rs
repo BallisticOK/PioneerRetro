@@ -1,67 +1,36 @@
-use eframe::egui::Rect;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::{
-    Foundation::{HWND, POINT, RECT},
-    Graphics::Gdi::{
-        ClientToScreen, CombineRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ, HRGN,
-        RGN_OR,
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    UI::{
+        HiDpi::GetDpiForWindow,
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{
+            GetClientRect, GetWindowRect, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_LEFT, WMSZ_TOP,
+            WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_NCDESTROY, WM_SIZING,
+        },
     },
-    UI::WindowsAndMessaging::GetWindowRect,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Outline {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-    diameter: i32,
-}
+const SUBCLASS_ID: usize = 1;
+pub const DESIGN_WIDTH: f32 = 800.;
 
-impl Outline {
-    fn from_rect(rect: Rect, radius: f32, scale: f32, offset: POINT) -> Self {
-        Self {
-            left: (rect.left() * scale).ceil() as i32 + offset.x,
-            top: (rect.top() * scale).ceil() as i32 + offset.y,
-            right: (rect.right() * scale).floor() as i32 + offset.x,
-            bottom: (rect.bottom() * scale).floor() as i32 + offset.y,
-            diameter: (2. * radius * scale).round().max(1.) as i32,
-        }
-    }
-
-    fn region(self) -> HRGN {
-        unsafe {
-            CreateRoundRectRgn(
-                self.left,
-                self.top,
-                self.right,
-                self.bottom,
-                self.diameter,
-                self.diameter,
-            )
-        }
+pub fn design_height(drawer: bool) -> f32 {
+    if drawer {
+        742.
+    } else {
+        306.
     }
 }
 
-/// Clip the opaque HWND to the painted receiver and drawer. The desktop remains
-/// visible and receives pointer input outside the hardware silhouette, without
-/// requiring transparent OpenGL window compositing.
+/// Constrain native interactive resizing before Windows changes the surface size.
+/// The ordinary opaque HWND stays intact throughout mouse movement and repainting.
 #[derive(Default)]
-pub struct WindowShape {
-    applied: Option<(isize, Outline, Option<Outline>)>,
+pub struct WindowAspect {
+    applied: Option<(HWND, usize)>,
 }
 
-impl WindowShape {
-    pub fn update(
-        &mut self,
-        frame: &eframe::Frame,
-        scale: f32,
-        cabinet: Rect,
-        drawer: Option<Rect>,
-    ) {
-        if !cabinet.is_positive() || !scale.is_finite() || scale <= 0. {
-            return;
-        }
+impl WindowAspect {
+    pub fn update(&mut self, frame: &eframe::Frame, drawer: bool) {
         let Ok(handle) = frame.window_handle() else {
             return;
         };
@@ -69,47 +38,70 @@ impl WindowShape {
             return;
         };
         let hwnd = HWND(handle.hwnd.get() as *mut _);
-        let mut outer = RECT::default();
-        let mut origin = POINT::default();
-        if unsafe { GetWindowRect(hwnd, &mut outer) }.is_err()
-            || !unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool()
-        {
+        let height = design_height(drawer) as usize;
+        if self.applied == Some((hwnd, height)) {
             return;
         }
-        let offset = POINT {
-            x: origin.x - outer.left,
-            y: origin.y - outer.top,
-        };
-        let body = Outline::from_rect(cabinet, 9., scale, offset);
-        let drawer = drawer
-            .filter(|r| r.is_positive())
-            .map(|r| Outline::from_rect(r, 5., scale, offset));
-        let key = (handle.hwnd.get(), body, drawer);
-        if self.applied == Some(key) {
-            return;
-        }
-        let region = body.region();
-        if region.0.is_null() {
-            return;
-        }
-        if let Some(drawer) = drawer {
-            let extra = drawer.region();
-            if extra.0.is_null() {
-                let _ = unsafe { DeleteObject(HGDIOBJ(region.0)) };
-                return;
-            }
-            let result = unsafe { CombineRgn(Some(region), Some(region), Some(extra), RGN_OR) };
-            let _ = unsafe { DeleteObject(HGDIOBJ(extra.0)) };
-            if result.0 == 0 {
-                let _ = unsafe { DeleteObject(HGDIOBJ(region.0)) };
-                return;
+        if let Some((old, _)) = self.applied {
+            if old != hwnd {
+                let _ = unsafe { RemoveWindowSubclass(old, Some(aspect_proc), SUBCLASS_ID) };
             }
         }
-        // On success the system owns the region. On failure it is still ours.
-        if unsafe { SetWindowRgn(hwnd, Some(region), true) } != 0 {
-            self.applied = Some(key);
-        } else {
-            let _ = unsafe { DeleteObject(HGDIOBJ(region.0)) };
+        if unsafe { SetWindowSubclass(hwnd, Some(aspect_proc), SUBCLASS_ID, height) }.as_bool() {
+            self.applied = Some((hwnd, height));
         }
     }
+}
+
+impl Drop for WindowAspect {
+    fn drop(&mut self) {
+        if let Some((hwnd, _)) = self.applied {
+            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(aspect_proc), SUBCLASS_ID) };
+        }
+    }
+}
+
+unsafe extern "system" fn aspect_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    height: usize,
+) -> LRESULT {
+    if message == WM_SIZING && lparam.0 != 0 {
+        let mut client = RECT::default();
+        let mut outer = RECT::default();
+        if GetClientRect(hwnd, &mut client).is_ok() && GetWindowRect(hwnd, &mut outer).is_ok() {
+            let border_width = (outer.right - outer.left) - (client.right - client.left);
+            let border_height = (outer.bottom - outer.top) - (client.bottom - client.top);
+            let side = wparam.0 as u32;
+            let proposed = &mut *(lparam.0 as *mut RECT);
+            let ratio = height as f32 / DESIGN_WIDTH;
+            let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.;
+            let width = if matches!(side, WMSZ_TOP | WMSZ_BOTTOM) {
+                (proposed.bottom - proposed.top - border_height) as f32 / ratio
+            } else {
+                (proposed.right - proposed.left - border_width) as f32
+            }
+            .clamp(480. * dpi, 1280. * dpi);
+            let outer_width = width.round() as i32 + border_width;
+            let outer_height = (width * ratio).round() as i32 + border_height;
+            if matches!(side, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+                proposed.left = proposed.right - outer_width;
+            } else {
+                proposed.right = proposed.left + outer_width;
+            }
+            if matches!(side, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+                proposed.top = proposed.bottom - outer_height;
+            } else {
+                proposed.bottom = proposed.top + outer_height;
+            }
+            return LRESULT(1);
+        }
+    }
+    if message == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(aspect_proc), id);
+    }
+    DefSubclassProc(hwnd, message, wparam, lparam)
 }
