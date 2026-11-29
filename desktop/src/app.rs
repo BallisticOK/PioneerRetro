@@ -249,19 +249,20 @@ impl Default for Settings {
 struct Disc {
     name: String,
     tracks: Vec<String>,
+    art: Option<crate::disc_art::DiscArt>,
 }
 
 struct DiscChange {
     started: Instant,
     eject: bool,
-    outgoing: String,
+    outgoing: Option<Disc>,
     incoming: Option<(Disc, usize)>,
 }
 
 impl DiscChange {
     fn phase(&self, elapsed: f32) -> (&'static str, f32) {
-        const EJECT_TIME: f32 = 1.65;
-        const INSERT_TIME: f32 = 1.55;
+        const EJECT_TIME: f32 = 2.35;
+        const INSERT_TIME: f32 = 2.55;
         const READ_TIME: f32 = 1.35;
         if self.eject && elapsed < EJECT_TIME {
             return ("EJECT", elapsed / EJECT_TIME);
@@ -317,6 +318,7 @@ pub struct App {
     playlist_name: String,
     rename: String,
     art: Option<(String, egui::TextureHandle)>,
+    playlist_art: Option<(String, Vec<String>, crate::disc_art::DiscArt)>,
     last_save: Instant,
     dirty: bool,
     tuner: crate::receiver::Tuner,
@@ -413,6 +415,7 @@ impl App {
             playlist_name: String::new(),
             rename: String::new(),
             art: None,
+            playlist_art: None,
             last_save: Instant::now(),
             dirty: false,
             tuner,
@@ -512,6 +515,7 @@ impl App {
             .unwrap();
         if let Some(disc) = self.disc.as_mut().filter(|d| d.name == playlist.name) {
             disc.tracks = playlist.tracks.clone();
+            disc.art = None;
             self.queue = disc.tracks.clone();
             self.queue_index = self
                 .current
@@ -523,6 +527,7 @@ impl App {
                 if disc.name == playlist.name {
                     let selected = disc.tracks.get(*index).cloned();
                     disc.tracks = playlist.tracks.clone();
+                    disc.art = None;
                     *index = selected
                         .and_then(|p| disc.tracks.iter().position(|t| *t == p))
                         .unwrap_or(0);
@@ -534,23 +539,16 @@ impl App {
         }
         self.dirty = true;
     }
-    fn loaded_disc_name(&self) -> String {
-        self.disc
-            .as_ref()
-            .map(|d| d.name.clone())
-            .or_else(|| {
-                self.disc_change.as_ref().map(|c| {
-                    if c.display().0 == "EJECT" {
-                        c.outgoing.clone()
-                    } else {
-                        c.incoming
-                            .as_ref()
-                            .map(|(d, _)| d.name.clone())
-                            .unwrap_or_default()
-                    }
-                })
+    fn visible_disc(&self) -> Option<&Disc> {
+        self.disc.as_ref().or_else(|| {
+            self.disc_change.as_ref().and_then(|change| {
+                if change.display().0 == "EJECT" { change.outgoing.as_ref() }
+                else { change.incoming.as_ref().map(|(disc, _)| disc) }
             })
-            .unwrap_or_default()
+        })
+    }
+    fn loaded_disc_name(&self) -> String {
+        self.visible_disc().map(|d| d.name.clone()).unwrap_or_default()
     }
     fn clear_disc(&mut self) {
         if self.disc.take().is_some() || self.disc_change.is_some() {
@@ -587,7 +585,7 @@ impl App {
                 .disc_change
                 .as_ref()
                 .is_some_and(|c| c.display().0 == "READING DISC");
-        let outgoing = self.loaded_disc_name();
+        let outgoing = self.visible_disc().cloned();
         self.clear_disc();
         self.engine.stop();
         self.generation += 1;
@@ -603,7 +601,7 @@ impl App {
             started: Instant::now(),
             eject,
             outgoing,
-            incoming: Some((Disc { name, tracks }, index)),
+            incoming: Some((Disc { name, tracks, art: None }, index)),
         });
         self.show("Now Playing");
         self.dirty = true;
@@ -612,7 +610,7 @@ impl App {
         if self.disc.is_none() && self.disc_change.is_none() {
             return;
         }
-        let outgoing = self.loaded_disc_name();
+        let outgoing = self.visible_disc().cloned();
         self.clear_disc();
         self.disc_change = Some(DiscChange {
             started: Instant::now(),
@@ -699,6 +697,9 @@ impl App {
                             } else {
                                 self.tracks.push(t);
                             }
+                            self.playlist_art = None;
+                            if let Some(disc) = &mut self.disc { disc.art = None; }
+                            if let Some((disc, _)) = self.disc_change.as_mut().and_then(|c| c.incoming.as_mut()) { disc.art = None; }
                             self.scanned += 1;
                         }
                         Err(e) => {
@@ -1775,19 +1776,16 @@ impl App {
                 });
             });
         });
-        if let (Some(opening), Some(change)) = (disc_opening, self.disc_change.as_ref()) {
+        if let (Some(opening), Some(change)) = (disc_opening, self.disc_change.as_mut()) {
             let (phase, progress) = change.display();
-            if matches!(phase, "INSERT" | "EJECT") {
-                let name = if phase == "EJECT" {
-                    change.outgoing.as_str()
-                } else {
-                    change
-                        .incoming
-                        .as_ref()
-                        .map(|(d, _)| d.name.as_str())
-                        .unwrap_or("")
-                };
-                stereo::disc_overlay(ui.ctx(), opening, phase, progress, name);
+            let disc = match phase {
+                "EJECT" => change.outgoing.as_mut(),
+                "INSERT" => change.incoming.as_mut().map(|(d, _)| d),
+                _ => None,
+            };
+            if let Some(disc) = disc {
+                let art = disc.art.get_or_insert_with(|| crate::disc_art::DiscArt::new(ui.ctx(), &disc.name, &disc.tracks, &self.tracks));
+                stereo::disc_overlay(ui.ctx(), opening, phase, progress, art);
             }
         }
         cabinet_rect.shrink(1.)
@@ -2458,6 +2456,7 @@ impl App {
                     if !n.is_empty() && !self.playlists.iter().any(|p| p.name == n) {
                         if let Some(disc) = self.disc.as_mut().filter(|d| d.name == g) {
                             disc.name = n.into();
+                            disc.art = None;
                         }
                         if let Some((disc, _)) = self
                             .disc_change
@@ -2466,6 +2465,7 @@ impl App {
                             .filter(|(d, _)| d.name == g)
                         {
                             disc.name = n.into();
+                            disc.art = None;
                         }
                         self.playlists[i].name = n.into();
                         self.group = Some(n.into());
@@ -2502,6 +2502,23 @@ impl App {
             if self.group.is_none() {
                 return;
             }
+            let playlist = &self.playlists[i];
+            if self.playlist_art.as_ref().is_none_or(|(name, paths, _)| *name != playlist.name || *paths != playlist.tracks) {
+                let art = crate::disc_art::DiscArt::new(ui.ctx(), &playlist.name, &playlist.tracks, &self.tracks);
+                self.playlist_art = Some((playlist.name.clone(), playlist.tracks.clone(), art));
+            }
+            if let Some((_, _, art)) = &self.playlist_art {
+                ui.horizontal(|ui| {
+                    stereo::disc_preview(ui, art);
+                    ui.vertical(|ui| {
+                        ui.heading(&art.title);
+                        ui.label(&art.subtitle);
+                        ui.monospace(&art.details);
+                        ui.small(&art.catalogue);
+                    });
+                });
+            }
+
         }
         if self.view == "Queue"
             && self.disc.is_none()
@@ -2968,24 +2985,25 @@ mod disc_tests {
         let change = DiscChange {
             started: Instant::now(),
             eject: true,
-            outgoing: "Previous album".into(),
+            outgoing: None,
             incoming: Some((
                 Disc {
                     name: "Album".into(),
                     tracks: vec!["song.wav".into()],
+                    art: None,
                 },
                 0,
             )),
         };
         assert_eq!(change.phase(0.4).0, "EJECT");
-        assert_eq!(change.phase(1.8).0, "INSERT");
-        assert_eq!(change.phase(3.4).0, "READING DISC");
-        assert_eq!(change.phase(4.6).0, "DONE");
+        assert_eq!(change.phase(2.5).0, "INSERT");
+        assert_eq!(change.phase(5.1).0, "READING DISC");
+        assert_eq!(change.phase(6.3).0, "DONE");
         let eject_only = DiscChange {
             incoming: None,
             ..change
         };
-        assert_eq!(eject_only.phase(1.7).0, "DONE");
+        assert_eq!(eject_only.phase(2.4).0, "DONE");
     }
 }
 

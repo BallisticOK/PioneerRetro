@@ -80,3 +80,7 @@ For the initial GitHub publication, run scripts/publish-github.ps1 after GitHub 
 - Select Wireframe under Visualisation for an animated frequency-reactive perspective mesh. Showroom cycles the LCD effects using synthetic preview data and synchronised RGB sweeps, without playing a track.
 - The Windows receiver displays an upgrade introduction with the running version, actual audio-output initialization result, and loaded library count. When upgrading a legacy profile that did not store its last version, the previous version is shown as unknown. Subsequent updater restarts pass the exact source version. Startup sound respects the mechanical sound setting and volume.
 - The web edition includes welcome text, idle showroom, and wireframe visualization for local audio. Native update installation and output-device diagnostics are Windows-only.
+
+### Version 0.2.15 - Optical Disc Studio
+
+The Windows disc library generates a local, deterministic printed label from playlist metadata, track count, runtime, artist, genre, year and available embedded album artwork. Compilations blend up to six distinct covers and missing artwork uses a procedural design. The playlist drawer previews the same label before insertion. The 3D insertion and ejection motion now includes perspective-correct printed graphics, a reflective hub and rim, a visible spindle hole, lacquer highlights, and synchronized mechanical audio.

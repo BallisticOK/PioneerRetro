@@ -2,6 +2,7 @@
 mod app;
 mod audio;
 mod database;
+mod disc_art;
 mod library;
 mod window_shape;
 mod radio;

@@ -924,58 +924,45 @@ pub fn disc_slot(
     opening
 }
 
-// The disc approaches the slot, flattens to the roller plane and feeds in.
-// Ejection reverses the mechanical feed, then the disc is lifted away.
-fn disc_exposure(phase: &str, progress: f32) -> f32 {
-    let t = progress.clamp(0., 1.);
-    if phase == "INSERT" {
-        1. - ((t - 0.25) / 0.65).clamp(0., 1.)
-    } else {
-        ((t - 0.05) / 0.57).clamp(0., 1.)
-    }
-}
-fn disc_lift(phase: &str, progress: f32) -> f32 {
-    let t = if phase == "INSERT" {
-        1. - (progress / 0.25).clamp(0., 1.)
-    } else {
-        ((progress - 0.72) / 0.28).clamp(0., 1.)
-    };
+// Ease the disc into the roller plane, then let the drive pull it behind the slot.
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
+fn disc_motion(phase: &str, progress: f32) -> (f32, f32, f32) {
+    let t = if phase == "INSERT" { progress } else { 1. - progress };
+    let feed = smooth((t - 0.38) / 0.57);
+    let lift = 1. - smooth((t - 0.12) / 0.29);
+    (1. - feed, lift, t)
+}
 fn disc_position(opening: Rect, phase: &str, progress: f32) -> Pos2 {
-    let exposure = disc_exposure(phase, progress);
-    let lift = disc_lift(phase, progress);
-    Pos2::new(
-        opening.center().x + 40. * lift,
-        opening.bottom() - 112. + 152. * exposure + 48. * lift,
-    )
+    let (exposed, lift, _) = disc_motion(phase, progress);
+    opening.center_bottom() + Vec2::new(32. * lift, -105. + 186. * exposed + 28. * lift)
 }
 
-// A perspective-projected optical disc with two faces, polycarbonate thickness,
-// inner spindle wall and angle-dependent diffraction. All geometry is in local 3D coordinates.
+// Perspective projection of a solid polycarbonate disc. The label, foil,
+// spindle bore and sidewall use the same rigid transform.
 struct DiscModel {
     center: Pos2,
     tilt: f32,
     yaw: f32,
+    roll: f32,
     radius: f32,
 }
 impl DiscModel {
     fn project(&self, x: f32, y: f32, z: f32) -> Pos2 {
+        let (rs, rc) = self.roll.sin_cos();
+        let (x, y) = (x * rc - y * rs, x * rs + y * rc);
         let (sin, cos) = self.tilt.sin_cos();
         let (yaw_sin, yaw_cos) = self.yaw.sin_cos();
         let px = x * yaw_cos + z * yaw_sin;
         let pz = -x * yaw_sin + z * yaw_cos;
         let py = y * cos - pz * sin;
         let depth = y * sin + pz * cos;
-        let perspective = 750. / (750. - depth);
-        self.center + Vec2::new(px, py) * perspective
+        self.center + Vec2::new(px, py) * (690. / (690. - depth))
     }
     fn point(&self, a: f32, radius: f32, z: f32) -> Pos2 {
-        self.project(
-            a.cos() * radius * self.radius,
-            a.sin() * radius * self.radius,
-            z,
-        )
+        self.project(a.cos() * radius * self.radius, a.sin() * radius * self.radius, z)
     }
 }
 fn disc_band(
@@ -1000,133 +987,123 @@ fn disc_band(
     }
     p.add(egui::Shape::mesh(mesh));
 }
-fn optical_disc(p: &egui::Painter, model: &DiscModel, label: &str) {
-    let thickness = 3.2;
-    let shadow_height = model.radius * model.tilt.cos();
-    for i in (0..9).rev() {
-        p.add(egui::Shape::ellipse_filled(
-            model.center + Vec2::new(5., 9.),
-            Vec2::new(
-                model.radius + 2. + i as f32 * 1.5,
-                shadow_height + 2. + i as f32 * 1.1,
-            ),
-            Color32::from_black_alpha(7),
-        ));
+fn disc_ring(p: &egui::Painter, model: &DiscModel, r: f32, color: Color32, width: f32) {
+    let points = (0..=144).map(|i| model.point(i as f32 / 144. * std::f32::consts::TAU, r, 0.2)).collect();
+    p.add(egui::Shape::line(points, Stroke::new(width, color)));
+}
+fn printed_face(p: &egui::Painter, model: &DiscModel, art: &crate::disc_art::DiscArt) {
+    const SEGMENTS: u32 = 144;
+    const RINGS: u32 = 18;
+    let mut mesh = egui::Mesh::with_texture(art.texture.id());
+    for row in 0..=RINGS {
+        let r = 0.255 + row as f32 / RINGS as f32 * 0.695;
+        for i in 0..=SEGMENTS {
+            let a = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+            let (x, y) = (a.cos() * r, a.sin() * r);
+            let light = 0.80 + 0.20 * (a + model.roll + 1.2).cos().max(0.);
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: model.point(a, r, 0.05),
+                uv: Pos2::new(0.5 + x * 0.5, 0.5 + y * 0.5),
+                color: Color32::from_gray((light * 255.) as u8),
+            });
+        }
     }
-    // Back face and the transparent outer edge, under the mirrored data layer.
-    disc_band(p, model, [0.12, 1.], [-thickness, -thickness], |_, _| {
-        gray(95.)
-    });
-    disc_band(p, model, [1., 1.], [-thickness, 0.], |a, j| {
-        let value = 110. + 70. * (a + 0.7).cos() + j as f32 * 45.;
-        gray(value)
-    });
-    let rings = [
-        0.12, 0.135, 0.20, 0.25, 0.30, 0.34, 0.365, 0.39, 0.45, 0.52, 0.60, 0.69, 0.78, 0.87, 0.94,
-        0.98, 1.,
-    ];
-    for (i, pair) in rings.windows(2).enumerate() {
-        disc_band(p, model, [pair[0], pair[1]], [0., 0.], |a, j| {
-            let radius = pair[j];
-            let phase = a + model.yaw * 1.7 + model.tilt * 0.55;
-            let lobe = (phase * 2.0 + radius * 0.95 - 0.6).cos().abs().powf(13.);
-            let soft = (phase + 0.65).cos() * 0.5 + 0.5;
-            let shine = (phase * 2. + 0.75).cos().abs().powf(35.);
-            if i < 3 {
-                gray(100. + soft * 84. + shine * 50.)
-            } else if i < 6 {
-                gray(169. + soft * 61. + shine * 24.)
-            } else if i >= 14 {
-                gray(128. + soft * 79. + shine * 41.)
-            } else {
-                let hue = (phase * 0.52 + radius * 1.4).rem_euclid(1.);
-                Color32::from(egui::ecolor::Hsva::new(
-                    hue,
-                    0.035 + lobe * 0.64,
-                    (0.59 + soft * 0.23 + lobe * 0.12 + shine * 0.10).min(1.),
-                    1.,
-                ))
-            }
+    for row in 0..RINGS {
+        for i in 0..SEGMENTS {
+            let a = row * (SEGMENTS + 1) + i;
+            let b = a + SEGMENTS + 1;
+            mesh.add_triangle(a, b, a + 1);
+            mesh.add_triangle(a + 1, b, b + 1);
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+// Project the glyph mesh itself so the lettering follows the printed surface,
+// including perspective foreshortening and in-plane rotation.
+fn printed_text(p: &egui::Painter, model: &DiscModel, text: &str, y: f32, font: FontId, max_width: f32, color: Color32) {
+    let mut text: String = text.chars().take(43).collect();
+    if text.chars().count() == 43 { text.push_str("..."); }
+    let galley = p.layout_no_wrap(text, font, color);
+    let scale = (max_width * model.radius / galley.size().x.max(1.)).min((model.radius / 116.).min(1.));
+    let origin = galley.rect.center();
+    let atlas = p.ctx().fonts(|f| f.font_image_size());
+    for row in &galley.rows {
+        let mut mesh = row.visuals.mesh.clone();
+        for v in &mut mesh.vertices {
+            let xy = (v.pos - origin) * scale;
+            v.pos = model.project(xy.x, xy.y + y * model.radius, 0.22);
+            if v.color == Color32::PLACEHOLDER { v.color = color; }
+            v.uv.x /= atlas[0] as f32;
+            v.uv.y /= atlas[1] as f32;
+        }
+        p.add(egui::Shape::mesh(mesh));
+    }
+}
+fn optical_disc(p: &egui::Painter, model: &DiscModel, art: &crate::disc_art::DiscArt) {
+    let thickness = 3.1;
+    let shadow_height = model.radius * model.tilt.cos();
+    for i in (0..12).rev() {
+        p.add(egui::Shape::ellipse_filled(model.center + Vec2::new(9., 12.), Vec2::new(model.radius + 2. + i as f32 * 1.4, shadow_height + 2. + i as f32 * 0.85), Color32::from_black_alpha(10)));
+    }
+    disc_band(p, model, [0.12, 1.], [-thickness, -thickness], |_, _| gray(75.));
+    disc_band(p, model, [1., 1.], [-thickness, 0.], |a, j| gray(112. + 74. * (a + model.roll + 0.8).cos() + j as f32 * 35.));
+    // Exposed reflective alloy at the spindle and outside the printed label.
+    for radii in [[0.12, 0.16], [0.16, 0.255], [0.95, 0.985], [0.985, 1.]] {
+        disc_band(p, model, radii, [0., 0.], |a, j| {
+            let angle = a + model.roll + model.yaw * 1.8 + model.tilt;
+            let lobe = (angle * 2. - 0.5).cos().abs().powf(8.);
+            let shine = (angle + 0.7).cos().max(0.).powf(20.);
+            Color32::from(egui::ecolor::Hsva::new((angle * 0.44 + radii[j] * 2.).rem_euclid(1.), lobe * 0.48, (0.57 + lobe * 0.24 + shine * 0.19).min(1.), 1.))
         });
     }
-    // The spindle wall is projected in 3D and leaves the center visibly open.
-    disc_band(p, model, [0.12, 0.12], [-thickness, 0.], |a, j| {
-        gray(66. + (a + 0.5).cos() * 35. + j as f32 * 48.)
-    });
-    for i in 0..64 {
-        let radius = 0.39 + i as f32 * 0.009;
-        let points = (0..=144)
-            .map(|j| model.point(j as f32 / 144. * std::f32::consts::TAU, radius, 0.15))
-            .collect();
-        p.add(egui::Shape::line(
-            points,
-            Stroke::new(
-                0.33_f32,
-                Color32::from_white_alpha(if i % 7 == 0 { 54 } else { 17 }),
-            ),
-        ));
+    printed_face(p, model, art);
+    // The spindle remains an actual hole; the inner wall is lit separately.
+    disc_band(p, model, [0.12, 0.12], [-thickness, 0.], |a, j| gray(46. + (a + model.roll).cos() * 27. + j as f32 * 68.));
+    for r in [0.12, 0.16, 0.19, 0.22, 0.255, 0.95, 0.96, 0.975, 0.985, 1.] {
+        disc_ring(p, model, r, Color32::from_white_alpha(if r == 0.12 || r == 1. { 165 } else { 72 }), 0.6);
     }
-    for radius in [0.12, 0.20, 0.25, 0.365, 0.98, 1.] {
-        let points = (0..=144)
-            .map(|j| model.point(j as f32 / 144. * std::f32::consts::TAU, radius, 0.2))
-            .collect();
-        p.add(egui::Shape::line(
-            points,
-            Stroke::new(0.7_f32, Color32::from_white_alpha(105)),
-        ));
+    let white = Color32::from_rgb(241, 246, 250);
+    printed_text(p, model, &art.title.to_uppercase(), -0.56, FontId::proportional(23.), 1.38, white);
+    printed_text(p, model, &art.subtitle.to_uppercase(), -0.38, FontId::monospace(11.), 1.60, white);
+    printed_text(p, model, &art.details, 0.39, FontId::monospace(12.), 1.65, white);
+    printed_text(p, model, &art.catalogue, 0.57, FontId::monospace(10.), 1.35, Color32::from_rgb(205, 222, 232));
+    // Thin glossy lacquer above the ink catches the moving light without
+    // washing out the cover design or its typography.
+    for (r0,r1) in [(0.26,0.55),(0.55,0.95)] {
+        disc_band(p, model, [r0,r1], [0.3,0.3], |a, j| {
+            let phase = a + model.roll + model.yaw * 2.2 - model.tilt * 0.7;
+            let glare = (phase - 0.55).cos().max(0.).powf(28.) * (if j == 0 { 0.55 } else { 1. });
+            Color32::from_white_alpha((glare * 67.) as u8)
+        });
     }
-    let label_center = model.project(0., -model.radius * 0.51, 0.5);
-    let label_rect = Rect::from_center_size(label_center, Vec2::new(model.radius * 1.52, 24.));
-    let font = FontId::proportional(13.);
-    let text = p.layout_no_wrap(label.to_uppercase(), font, Color32::from_rgb(26, 31, 37));
-    p.with_clip_rect(label_rect.intersect(p.clip_rect()))
-        .galley(label_center - text.size() / 2., text, Color32::BLACK);
-    p.text(
-        model.project(0., model.radius * 0.48, 0.5),
-        Align2::CENTER_CENTER,
-        "COMPACT DISC  /  DIGITAL AUDIO",
-        FontId::monospace(9.),
-        Color32::from_rgb(42, 46, 53),
-    );
 }
 
-pub fn disc_overlay(ctx: &egui::Context, opening: Rect, phase: &str, progress: f32, label: &str) {
+pub fn disc_overlay(ctx: &egui::Context, opening: Rect, phase: &str, progress: f32, art: &crate::disc_art::DiscArt) {
     let screen = ctx.screen_rect();
-    // Foreground layer is painted after all normal controls and the library drawer.
-    // Only the area behind the slot is masked, never the LCD or buttons below it.
     let clip = Rect::from_min_max(Pos2::new(screen.left(), opening.bottom()), screen.max);
-    let lift = disc_lift(phase, progress);
-    let mut p = ctx
-        .layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new("physical-cd-overlay"),
-        ))
-        .with_clip_rect(clip);
-    let opacity = if phase == "INSERT" {
-        (progress / 0.12).clamp(0., 1.)
-    } else {
-        ((1. - progress) / 0.18).clamp(0., 1.)
-    };
-    p.set_opacity(opacity);
-    let exposed = disc_exposure(phase, progress);
+    let (exposed, lift, t) = disc_motion(phase, progress);
+    let mut p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("physical-cd-overlay"))).with_clip_rect(clip);
+    p.set_opacity(smooth(t / 0.09));
     let model = DiscModel {
         center: disc_position(opening, phase, progress),
-        tilt: 1.24 - 0.22 * exposed - 0.35 * lift,
-        yaw: 0.20 * lift,
-        radius: 151.,
+        tilt: 1.36 - 0.26 * exposed - 0.79 * lift,
+        yaw: (0.12 + 0.23 * (t * 10.).sin()) * lift,
+        roll: (-0.22 + 0.40 * smooth(t / 0.38)) * lift,
+        radius: 151. - 35. * lift,
     };
-    optical_disc(&p, &model, label);
-    if lift < 0.05 && exposed > 0.05 {
-        let lip = Rect::from_min_size(
-            opening.left_bottom() - Vec2::new(0., 2.),
-            Vec2::new(opening.width(), 4.),
-        );
+    optical_disc(&p, &model, art);
+    if lift < 0.08 && exposed > 0.03 {
+        let lip = Rect::from_min_size(opening.left_bottom() - Vec2::new(0., 2.), Vec2::new(opening.width(), 4.));
         p.rect_filled(lip, 1., Color32::from_gray(30));
-        p.line_segment(
-            [lip.left_bottom(), lip.right_bottom()],
-            Stroke::new(0.8_f32, gray(86.)),
-        );
+        p.line_segment([lip.left_bottom(), lip.right_bottom()], Stroke::new(0.8_f32, gray(86.)));
     }
+}
+
+/// Static label inspection in the playlist drawer, using the same optical model.
+pub fn disc_preview(ui: &mut egui::Ui, art: &crate::disc_art::DiscArt) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(168., 144.), Sense::hover());
+    let model = DiscModel { center: rect.center() - Vec2::new(0., 3.), tilt: 0.35, yaw: 0.13, roll: -0.08, radius: 65. };
+    optical_disc(&ui.painter().with_clip_rect(rect), &model, art);
 }
 
 pub fn disc_status(
@@ -1184,7 +1161,7 @@ mod disc_overlay_tests {
         let exposed = disc_position(slot, "INSERT", 0.);
         assert!(inserted.y + 92. < slot.bottom());
         assert!(exposed.y > slot.bottom());
-        assert!(exposed.y + 92. < 306.);
+        assert!(exposed.y + 116. < 306.);
         assert_eq!(disc_position(slot, "EJECT", 0.), inserted);
         assert_eq!(disc_position(slot, "EJECT", 1.), exposed);
 
@@ -1204,14 +1181,17 @@ mod disc_overlay_tests {
                     0.,
                     Color32::RED,
                 );
-                disc_overlay(ctx, slot, "INSERT", 0.18, "TEST DISC");
+                let art = crate::disc_art::DiscArt::new(ctx, "TEST DISC", &[], &[]);
+                disc_overlay(ctx, slot, "INSERT", 0.18, &art);
             },
         );
-        assert!(output.shapes.len() > 60);
+        assert!(output.shapes.len() > 25);
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default())));
         let model = DiscModel {
             center: exposed,
             tilt: 0.88,
             yaw: 0.08,
+            roll: 0.,
             radius: 151.,
         };
         assert!(model.point(0., 1., 0.).distance(model.point(0., 1., -3.2)) > 1.);

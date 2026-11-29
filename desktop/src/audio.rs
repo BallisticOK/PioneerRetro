@@ -269,9 +269,9 @@ fn worker(
 // Original synthesized mechanical effects, mixed through the receiver's own audio stream.
 fn mechanism_sound(phase: &str) -> rodio::buffer::SamplesBuffer<f32> {
     const RATE: u32 = 44_100;
-    let duration = match phase {
-        "EJECT" => 1.65,
-        "INSERT" => 1.55,
+    let duration: f32 = match phase {
+        "EJECT" => 2.35,
+        "INSERT" => 2.55,
         _ => 1.35,
     };
     let envelope = |t: f32, start: f32, end: f32, edge: f32| {
@@ -280,8 +280,9 @@ fn mechanism_sound(phase: &str) -> rodio::buffer::SamplesBuffer<f32> {
     let mut seed = 0x8a71_38c5u32;
     let mut filtered = 0.;
     let mut angle = 0.;
-    let mut samples = Vec::with_capacity((duration * RATE as f32) as usize);
-    for i in 0..(duration * RATE as f32) as usize {
+    let sample_count = (duration * RATE as f32).round() as usize;
+    let mut samples = Vec::with_capacity(sample_count);
+    for i in 0..sample_count {
         let t = i as f32 / RATE as f32;
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         let noise = (seed >> 8) as f32 / 8_388_608. - 1.;
@@ -297,9 +298,9 @@ fn mechanism_sound(phase: &str) -> rodio::buffer::SamplesBuffer<f32> {
         let sample = match phase {
             "INSERT" | "EJECT" => {
                 let (begin, end, latch) = if phase == "INSERT" {
-                    (0.38, 1.37, 1.38)
+                    (0.98, 2.35, 2.36)
                 } else {
-                    (0.08, 1.02, 0.08)
+                    (0.08, 1.40, 0.08)
                 };
                 let motor = envelope(t, begin, end, 0.12);
                 let speed = 92. + motor * 80.;
@@ -310,7 +311,7 @@ fn mechanism_sound(phase: &str) -> rodio::buffer::SamplesBuffer<f32> {
                     + filtered * 0.36;
                 motor * gears
                     + click(latch) * 0.65
-                    + click(if phase == "INSERT" { 0.38 } else { 1.02 }) * 0.45
+                    + click(if phase == "INSERT" { 0.98 } else { 1.40 }) * 0.45
             }
             _ => {
                 let spin = envelope(t, 0.04, 1.32, 0.20);
@@ -845,12 +846,12 @@ mod mechanism_tests {
 
     #[test]
     fn mechanical_effects_have_distinct_bounded_waveforms() {
-        for (phase, duration) in [("EJECT", 1.65), ("INSERT", 1.55), ("READING DISC", 1.35)] {
+        for (phase, duration) in [("EJECT", 2.35_f32), ("INSERT", 2.55), ("READING DISC", 1.35)] {
             let effect = mechanism_sound(phase);
             assert_eq!(effect.channels(), 1);
             assert_eq!(effect.sample_rate(), 44_100);
             let samples: Vec<f32> = effect.collect();
-            assert_eq!(samples.len(), (duration * 44_100.) as usize);
+            assert_eq!(samples.len(), (duration * 44_100.).round() as usize);
             assert!(samples.iter().all(|s| s.is_finite() && s.abs() <= 0.8));
             assert!(samples.iter().any(|s| s.abs() > 0.1));
             assert!(samples.first().unwrap().abs() < 0.001);
